@@ -1,0 +1,106 @@
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-0: #f3f7f6;
+  --bg-1: #e8f0ee;
+  --bg-2: #dce8f3;
+  --ink-900: #12232f;
+  --ink-700: #334d5f;
+  --ink-500: #5f7482;
+  --surface: rgba(255, 255, 255, 0.84);
+  --surface-strong: #ffffff;
+  --border: rgba(17, 50, 76, 0.14);
+  --brand: #0d6b87;
+  --brand-2: #1c8d77;
+  --brand-soft: rgba(13, 107, 135, 0.12);
+  --warn-soft: rgba(191, 124, 24, 0.18);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--ink-900);
+  font-family: 'Manrope', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  background:
+    radial-gradient(circle at 8% 14%, rgba(28, 141, 119, 0.18), transparent 42%),
+    radial-gradient(circle at 92% 8%, rgba(13, 107, 135, 0.2), transparent 38%),
+    linear-gradient(160deg, var(--bg-0) 0%, var(--bg-1) 48%, var(--bg-2) 100%);
+  background-attachment: fixed;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-family: 'Space Grotesk', 'Manrope', sans-serif;
+  letter-spacing: -0.02em;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+.glass-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 14px 36px rgba(15, 49, 72, 0.1);
+}
+
+.surface-card {
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 30px rgba(22, 56, 80, 0.08);
+}
+
+.brand-chip {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.elevate-hover {
+  transition: transform 200ms ease, box-shadow 200ms ease, border-color 200ms ease;
+}
+
+.elevate-hover:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 18px 34px rgba(16, 51, 76, 0.14);
+}
+
+.soft-grid {
+  background-image:
+    linear-gradient(to right, rgba(16, 55, 82, 0.055) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(16, 55, 82, 0.055) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .fade-in {
+    animation: fadeInUp 360ms ease both;
+  }
+
+  .fade-in-delay {
+    animation: fadeInUp 520ms ease both;
+  }
+}
+
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

@@ -1,0 +1,714 @@
+"use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.generateQuestions = generateQuestions;
+exports.generateFallbackQuestionsFromRoute = generateFallbackQuestionsFromRoute;
+exports.generateStructuredSignoffPayload = generateStructuredSignoffPayload;
+exports.validateSignoffPayload = validateSignoffPayload;
+exports.refineNarrativesForTemplate = refineNarrativesForTemplate;
+const openai_1 = __importDefault(require("openai"));
+const dotenv_1 = __importDefault(require("dotenv"));
+const fs_1 = __importDefault(require("fs"));
+const path_1 = __importDefault(require("path"));
+const pizzip_1 = __importDefault(require("pizzip"));
+dotenv_1.default.config({ path: path_1.default.resolve(__dirname, '..', '..', '..', '.env') });
+// Uses GitHub Models API with a GitHub PAT token
+// Supports models: gpt-4o, gpt-4o-mini, etc.
+let _openai = null;
+function getOpenAI() {
+    if (!_openai) {
+        const apiKey = process.env.GITHUB_COPILOT_PAT;
+        if (!apiKey) {
+            throw new Error('GITHUB_COPILOT_PAT environment variable is not set');
+        }
+        _openai = new openai_1.default({
+            apiKey,
+            baseURL: 'https://models.inference.ai.azure.com',
+        });
+    }
+    return _openai;
+}
+// Known project PRJ IDs for reference
+const KNOWN_PROJECTS = [
+    'PRJ01954 - FL Reporting Platform Industrialization',
+    'PRJ01856 - Commercial Reporting & Analytics',
+    'PRJ01855 - ESG Reporting Performance Management',
+    'PRJ01248(PRJ00963) - 2024 - Canonical Model Enablement',
+    'PRJ01854 - Finance Data Analytics',
+    'PRJ02013 - DAF - Finance Data Analytics',
+    'PRJ01846 - 2024 - SCA COE Data Analytics Enablement',
+    'PRJ01953 - SC WMS MOD D&A',
+    'PRJ01974 - Working Capital',
+    'PRJ01861 - Fiona Engineering',
+    'PRJ01939(PRJ01486) - Digital - Data Foundation (2026)',
+    'PRJ01847 - Data Analytics Human Resource',
+    'PRJ01848 - Digital Data and Analytics Run',
+    'PRJ01853 - 2024 Integration Platform Tooling Sustainment',
+    'PRJ00291 - CPP Emerald POS',
+    'PRJ00968 - Kronos Dimensions - TGC, GF, S&S',
+];
+// Template fields that define the sign-off document structure
+const TEMPLATE_FIELDS = [
+    { templateKeys: ['project_prj_id'], name: 'project_prj_id', description: 'Project PRJ ID (e.g. PRJ01974)', required: true, category: 'project_info' },
+    { templateKeys: ['story_name'], name: 'reference_document_title', description: 'Reference document title or hyperlink text for the Reference Documents table', required: false, category: 'project_info' },
+    { templateKeys: ['story_owner', 'document_owner'], name: 'document_owner', description: 'Document Owner name (owner of the reference document listed in Reference Documents table)', required: true, category: 'project_info' },
+    { templateKeys: ['prepared_by'], name: 'prepared_by', description: 'Prepared By (person who prepared this document)', required: true, category: 'project_info' },
+    { templateKeys: ['product_owner'], name: 'product_owner', description: 'Product Owner name', required: true, category: 'project_info' },
+    { templateKeys: ['scrum_master'], name: 'scrum_master', description: 'Scrum Master name', required: true, category: 'project_info' },
+    { templateKeys: ['applications'], name: 'applications_under_test', description: 'Applications/Devices Under Test', required: true, category: 'project_info' },
+    { templateKeys: ['testing_phases_system', 'testing_phases_integration', 'testing_phases_security', 'testing_phases_functionality', 'testing_phases_regression', 'testing_phases_ada', 'testing_phases_interface', 'testing_phases_uat', 'testing_phases_performance', 'testing_phases_production'], name: 'testing_phases', description: 'Testing phases performed (System, Integration, Security, Functionality, Regression, ADA Compliance, Interface, UAT, Performance, Production Validation)', required: true, category: 'testing_phases' },
+    { templateKeys: ['deliverables'], name: 'deliverables_completed', description: 'List of deliverables completed to test this project', required: true, category: 'deliverables' },
+    { templateKeys: ['in_scope'], name: 'in_scope_items', description: 'In scope items that were tested', required: true, category: 'scope' },
+    { templateKeys: ['out_of_scope'], name: 'out_of_scope_items', description: 'Out of scope items NOT tested', required: false, category: 'scope' },
+    { templateKeys: ['signoff_response'], name: 'signoff_response', description: 'Sign-off/Acceptance Response (Signed off and Accepted, Not Accepted, Provisional)', required: true, category: 'sign_off_decision' },
+    { templateKeys: ['outstanding_issues'], name: 'outstanding_issues', description: 'Outstanding issues at time of sign-off', required: false, category: 'issues' },
+    { templateKeys: ['additional_comments'], name: 'additional_comments', description: 'Any additional comments', required: false, category: 'comments' },
+    { templateKeys: ['exit_criteria'], name: 'exit_criteria_status', description: 'Status and remarks for each exit criteria component', required: true, category: 'exit_criteria' },
+];
+const TEMPLATE_PATH = path_1.default.resolve(process.cwd(), '..', 'Sign-off.docx');
+function extractTemplatePlaceholders() {
+    try {
+        const templateContent = fs_1.default.readFileSync(TEMPLATE_PATH);
+        const zip = new pizzip_1.default(templateContent);
+        const xml = zip.file('word/document.xml')?.asText() || '';
+        const placeholders = new Set();
+        for (const match of xml.matchAll(/\{([^{}]+)\}/g)) {
+            const key = String(match[1] || '').trim();
+            if (key) {
+                placeholders.add(key);
+            }
+        }
+        return placeholders;
+    }
+    catch (error) {
+        console.warn('[AI] Failed to inspect template placeholders:', error.message);
+        return new Set();
+    }
+}
+function resolveActiveTemplateFields() {
+    const placeholders = extractTemplatePlaceholders();
+    if (placeholders.size === 0) {
+        return TEMPLATE_FIELDS;
+    }
+    return TEMPLATE_FIELDS.filter((field) => (field.templateKeys || [field.name]).some((templateKey) => placeholders.has(templateKey)));
+}
+async function generateQuestions(jiraData) {
+    console.log('[AI] generateQuestions called');
+    console.log('[AI] GITHUB_COPILOT_PAT set:', !!process.env.GITHUB_COPILOT_PAT);
+    console.log('[AI] PAT prefix:', process.env.GITHUB_COPILOT_PAT?.slice(0, 15));
+    // Determine which fields are already populated from Jira
+    const populatedFields = new Set();
+    if (jiraData.projectName)
+        populatedFields.add('project_title');
+    // project_prj_id is NOT auto-populated - Jira key (e.g. WCDA) != PRJ ID (e.g. PRJ01974)
+    if (jiraData.sprintName)
+        populatedFields.add('sprint_name');
+    if (jiraData.defectMatrix)
+        populatedFields.add('defect_matrix');
+    if (jiraData.attachments?.length)
+        populatedFields.add('test_evidences');
+    if (jiraData.inScopeItems)
+        populatedFields.add('in_scope_items');
+    if (jiraData.linkedTestCases?.length) {
+        populatedFields.add('in_scope_items');
+        populatedFields.add('deliverables_completed');
+    }
+    // Filter to only unpopulated fields
+    const activeFields = resolveActiveTemplateFields();
+    const missingFields = activeFields.filter(f => !populatedFields.has(f.name));
+    // Use AI to generate context-aware questions
+    const prompt = buildQuestionPrompt(missingFields, jiraData);
+    try {
+        console.log('[AI] Calling GitHub Models API with model:', process.env.COPILOT_MODEL || 'gpt-4o');
+        const response = await getOpenAI().chat.completions.create({
+            model: process.env.COPILOT_MODEL || 'gpt-4o',
+            messages: [
+                {
+                    role: 'system',
+                    content: `You are a QA process assistant helping generate a sign-off document. Generate targeted questions to gather the required information. Be concise and professional. Return a JSON object with a "questions" array.`
+                },
+                { role: 'user', content: prompt }
+            ],
+            temperature: 0.3,
+        });
+        const content = response.choices[0]?.message?.content;
+        console.log('[AI] Response received, length:', content?.length);
+        if (!content) {
+            console.warn('[AI] Empty response, using fallback');
+            return generateFallbackQuestions(missingFields);
+        }
+        // Extract JSON from response (may be wrapped in markdown code blocks)
+        const jsonMatch = content.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) {
+            console.warn('[AI] Could not extract JSON from response');
+            return generateFallbackQuestions(missingFields);
+        }
+        const parsed = JSON.parse(jsonMatch[0]);
+        return parsed.questions;
+    }
+    catch (aiError) {
+        console.error('[AI] API call failed:', aiError.message);
+        return generateFallbackQuestions(missingFields);
+    }
+}
+function buildQuestionPrompt(missingFields, jiraData) {
+    const hasDefects = jiraData.defectMatrix && Object.values(jiraData.defectMatrix).some((severity) => Object.values(severity).some(count => count > 0));
+    const testCaseContext = jiraData.linkedTestCases?.length
+        ? `\nLinked Test Cases (already fetched from Jira - these describe what was tested):\n${jiraData.linkedTestCases.map(tc => `- ${tc.summary} [${tc.status}]`).join('\n')}`
+        : '';
+    return `
+Context: Generating a QA Test Sign-Off document.
+Project: ${jiraData.projectName || 'Unknown'}
+Sprint: ${jiraData.sprintName || 'Unknown'}
+Story: ${jiraData.summary || 'Unknown'}
+Has Defects: ${hasDefects ? 'Yes' : 'No'}
+${testCaseContext}
+
+Known project PRJ IDs (offer as suggestions when asking for PRJ ID):
+${KNOWN_PROJECTS.map(p => `- ${p}`).join('\n')}
+
+The following fields are ALREADY auto-populated from Jira (DO NOT ask about these):
+- Project Title, Sprint Name (from Jira project)
+- In Scope Items Tested / Project Description (from linked test cases above)
+- Defect Matrix (from linked defects)
+
+IMPORTANT: You MUST ask for:
+- Project PRJ ID (the PRJ number like PRJ01974, NOT the Jira key)
+- Reference Document title/hyperlink text (if user has one; otherwise allow NA)
+- Document Owner (owner of the reference document listed in the Reference Documents table)
+- Prepared By (person who prepared this document)
+- Product Owner name
+- Scrum Master name
+
+IMPORTANT QUESTION STYLE:
+- Do NOT suggest a person name in parentheses for Document Owner.
+- Do NOT ask for uploading/attaching test evidence file. Evidence links are already auto-fetched from Jira.
+
+For additional_comments:
+- Ask for concise but meaningful release context, deployment notes, or residual caveats.
+- If there is no meaningful comment, user should answer exactly "NA".
+- Do not accept one-letter placeholders like "n".
+
+I need questions ONLY for these remaining fields:
+${missingFields.map(f => `- ${f.name}: ${f.description} (required: ${f.required})`).join('\n')}
+
+Generate a JSON object with a "questions" array. Each question should have:
+- id: unique identifier
+- category: one of (project_info, testing_phases, deliverables, scope, sign_off_decision, issues, comments, exit_criteria)
+- question: the question text (concise, professional)
+- type: one of (text, multiselect, select, textarea)
+- options: array of options for select/multiselect types
+- fieldMapping: which template field this populates
+- required: boolean
+
+For testing_phases, use multiselect with options: System, Integration, Security, Functionality, Regression, ADA Compliance, Interface, User Acceptance, Performance, Production Validation
+
+For signoff_response, use select with options: QA Signed off and Accepted, No QA Sign-off - Not Accepted, QA Sign-off Provisional
+
+For out_of_scope_items, ask what types of testing were NOT performed (e.g., Security Testing, Performance Testing, History Data Validation, Pipeline Validation).
+
+${!hasDefects ? 'Since there are no defects, skip questions about outstanding issues and simplify exit criteria.' : 'There are defects, so ask about their resolution status and impact.'}
+`;
+}
+function generateFallbackQuestions(missingFields) {
+    const questions = [];
+    for (const field of missingFields) {
+        if (field.name === 'project_prj_id') {
+            questions.push({
+                id: 'q_project_prj_id',
+                category: 'project_info',
+                question: 'What is the Project PRJ ID? (e.g. PRJ01974)',
+                type: 'text',
+                fieldMapping: 'project_prj_id',
+                required: true,
+            });
+        }
+        else if (field.name === 'reference_document_title') {
+            questions.push({
+                id: 'q_reference_document_title',
+                category: 'project_info',
+                question: 'What should be shown in Reference Documents > Title / Hyperlink? (enter NA if not applicable)',
+                type: 'text',
+                fieldMapping: 'reference_document_title',
+                required: false,
+            });
+        }
+        else if (field.name === 'document_owner') {
+            questions.push({
+                id: 'q_document_owner',
+                category: 'project_info',
+                question: 'Who is the Document Owner for the reference document listed above?',
+                type: 'text',
+                fieldMapping: 'document_owner',
+                required: true,
+            });
+        }
+        else if (field.name === 'prepared_by') {
+            questions.push({
+                id: 'q_prepared_by',
+                category: 'project_info',
+                question: 'Who prepared this document?',
+                type: 'text',
+                fieldMapping: 'prepared_by',
+                required: true,
+            });
+        }
+        else if (field.name === 'product_owner') {
+            questions.push({
+                id: 'q_product_owner',
+                category: 'project_info',
+                question: 'Who is the Product Owner for this project?',
+                type: 'text',
+                fieldMapping: 'product_owner',
+                required: true,
+            });
+        }
+        else if (field.name === 'scrum_master') {
+            questions.push({
+                id: 'q_scrum_master',
+                category: 'project_info',
+                question: 'Who is the Scrum Master for this project?',
+                type: 'text',
+                fieldMapping: 'scrum_master',
+                required: true,
+            });
+        }
+        else if (field.name === 'testing_phases') {
+            questions.push({
+                id: 'q_testing_phases',
+                category: 'testing_phases',
+                question: 'Which testing phases were performed for this project?',
+                type: 'multiselect',
+                options: ['System', 'Integration', 'Security', 'Functionality', 'Regression', 'ADA Compliance', 'Interface', 'User Acceptance', 'Performance', 'Production Validation'],
+                fieldMapping: 'testing_phases',
+                required: true,
+            });
+        }
+        else if (field.name === 'signoff_response') {
+            questions.push({
+                id: 'q_signoff_response',
+                category: 'sign_off_decision',
+                question: 'What is your sign-off recommendation?',
+                type: 'select',
+                options: ['QA Signed off and Accepted', 'No QA Sign-off - Not Accepted until issues below are addressed', 'QA Sign-off Provisional - Accepted provided issues below are addressed'],
+                fieldMapping: 'signoff_response',
+                required: true,
+            });
+        }
+        else if (field.name === 'deliverables_completed') {
+            questions.push({
+                id: 'q_deliverables',
+                category: 'deliverables',
+                question: 'What deliverables were completed to test this project?',
+                type: 'textarea',
+                fieldMapping: 'deliverables_completed',
+                required: true,
+            });
+        }
+        else if (field.name === 'applications_under_test') {
+            questions.push({
+                id: 'q_applications',
+                category: 'project_info',
+                question: 'Which applications/devices were under test? (comma separated, e.g. Azure Databricks, Azure DevOps)',
+                type: 'text',
+                fieldMapping: 'applications_under_test',
+                required: true,
+            });
+        }
+        else if (field.name === 'in_scope_items') {
+            questions.push({
+                id: 'q_in_scope',
+                category: 'scope',
+                question: 'What items were in scope and tested?',
+                type: 'textarea',
+                fieldMapping: 'in_scope_items',
+                required: true,
+            });
+        }
+        else if (field.name === 'out_of_scope_items') {
+            questions.push({
+                id: 'q_out_scope',
+                category: 'scope',
+                question: 'Were there any items NOT tested (out of scope)? Enter NA if none.',
+                type: 'textarea',
+                fieldMapping: 'out_of_scope_items',
+                required: false,
+            });
+        }
+        else if (field.name === 'additional_comments') {
+            questions.push({
+                id: 'q_comments',
+                category: 'comments',
+                question: 'Provide any additional release context or caveats. If none, enter NA.',
+                type: 'textarea',
+                fieldMapping: 'additional_comments',
+                required: false,
+            });
+        }
+        else {
+            questions.push({
+                id: `q_${field.name}`,
+                category: field.category,
+                question: `Please provide: ${field.description}`,
+                type: 'textarea',
+                fieldMapping: field.name,
+                required: field.required,
+            });
+        }
+    }
+    return questions;
+}
+// Exported fallback for use when AI fails at the route level
+function generateFallbackQuestionsFromRoute(jiraData) {
+    const populatedFields = new Set();
+    if (jiraData.projectName)
+        populatedFields.add('project_title');
+    // project_prj_id NOT auto-populated from Jira key
+    if (jiraData.sprintName)
+        populatedFields.add('sprint_name');
+    if (jiraData.defectMatrix)
+        populatedFields.add('defect_matrix');
+    if (jiraData.attachments?.length)
+        populatedFields.add('test_evidences');
+    const activeFields = resolveActiveTemplateFields();
+    const missingFields = activeFields.filter(f => !populatedFields.has(f.name));
+    return generateFallbackQuestions(missingFields);
+}
+function toArrayString(value) {
+    if (Array.isArray(value)) {
+        return value.map((v) => String(v || '').trim()).filter(Boolean);
+    }
+    const single = String(value || '').trim();
+    return single ? [single] : [];
+}
+function normalizeDefectMatrix(value) {
+    const fallback = {
+        critical: { blocked: 0, closed: 0 },
+        major: { blocked: 0, closed: 0 },
+        medium: { blocked: 0, closed: 0 },
+        minor: { blocked: 0, closed: 0 },
+        trivial: { blocked: 0, closed: 0 },
+    };
+    if (!value || typeof value !== 'object') {
+        return fallback;
+    }
+    const source = value;
+    const levels = ['critical', 'major', 'medium', 'minor', 'trivial'];
+    const next = { ...fallback };
+    for (const level of levels) {
+        const row = (source[level] || {});
+        next[level] = {
+            blocked: Number(row.blocked || 0),
+            closed: Number(row.closed || 0),
+        };
+    }
+    return next;
+}
+function deriveTestingPhases(jiraData) {
+    const summary = `${String(jiraData.summary || '')} ${String(jiraData.inScopeItems || '')}`.toLowerCase();
+    return {
+        system: true,
+        integration: summary.includes('integration'),
+        security: summary.includes('security'),
+        functionality: true,
+        regression: summary.includes('regression'),
+        ada: summary.includes('ada') || summary.includes('accessibility'),
+        interface: summary.includes('interface') || summary.includes('api'),
+        uat: summary.includes('uat') || summary.includes('acceptance'),
+        performance: summary.includes('performance'),
+        production: summary.includes('production'),
+    };
+}
+function buildBaseDraftFromJira(jiraData) {
+    const projectName = String(jiraData.projectName || '').trim();
+    const storySummary = String(jiraData.summary || '').trim();
+    const projectKeyOrPrj = String(jiraData.projectKey || '').trim();
+    const hasPrjToken = /PRJ\d+/i.exec(projectKeyOrPrj)?.[0]?.toUpperCase() || '';
+    const title = hasPrjToken && projectName
+        ? `${hasPrjToken}_ ${projectName} _ ${storySummary}`
+        : (projectName || storySummary || 'QA Sign-Off');
+    return {
+        projectTitle: title,
+        projectPrjId: hasPrjToken,
+        projectReleaseName: projectName,
+        sprintName: String(jiraData.sprintName || '').trim(),
+        projectDescription: String(jiraData.projectDescription || jiraData.inScopeItems || 'NA').trim(),
+        applicationsUnderTest: toArrayString(jiraData.applicationsUnderTest || 'Azure Databricks'),
+        testingPhases: deriveTestingPhases(jiraData),
+        deliverablesCompleted: toArrayString(jiraData.deliverablesCompleted || jiraData.inScopeItems || storySummary || 'Regression and validation completed'),
+        inScopeItems: String(jiraData.inScopeItems || storySummary || 'NA').trim(),
+        outOfScopeItems: 'NA',
+        signoffResponse: 'QA Signed off and Accepted',
+        outstandingIssues: 'N/A',
+        additionalComments: 'NA',
+        exitCriteria: [
+            {
+                component: 'No Priority-1 or Priority-2 defects outstanding from system integration testing',
+                status: 'All Priority-1 and Priority-2 defects are resolved and closed',
+                remarks: 'Yes',
+            },
+            {
+                component: 'All medium and low issues accepted and signed-off',
+                status: 'All medium and Low issues are resolved and closed',
+                remarks: 'Yes',
+            },
+            {
+                component: 'Test Phase Summary completed and signed off',
+                status: 'Test Phase Summary completed',
+                remarks: 'Yes',
+            },
+        ],
+        defectMatrix: normalizeDefectMatrix(jiraData.defectMatrix),
+        testEvidences: (jiraData.attachments || []).map((a) => a.filename).join(', '),
+        testEvidenceLinks: (jiraData.attachments || []).map((a) => ({ label: a.filename, url: a.url })),
+        testEvidenceFile: '',
+        defectSummary: String(jiraData.defectSummary || 'NA').trim(),
+        executionReportLink: '',
+        preparedBy: '',
+        preparedDate: new Date().toLocaleDateString('en-US'),
+        storyName: 'NA',
+        storyOwner: String(jiraData.assignee || '').trim(),
+        documentOwner: 'NA',
+        productOwner: '',
+        scrumMaster: '',
+        version: '0.1',
+        author: '',
+        date: new Date().toLocaleDateString('en-US'),
+    };
+}
+function mergeDraftWithExisting(base, existing) {
+    const merged = { ...base, ...existing };
+    merged.applicationsUnderTest = toArrayString(existing.applicationsUnderTest ?? base.applicationsUnderTest);
+    merged.deliverablesCompleted = toArrayString(existing.deliverablesCompleted ?? base.deliverablesCompleted);
+    merged.testingPhases = existing.testingPhases || base.testingPhases;
+    merged.defectMatrix = normalizeDefectMatrix(existing.defectMatrix ?? base.defectMatrix);
+    if (!Array.isArray(merged.exitCriteria) || merged.exitCriteria.length === 0) {
+        merged.exitCriteria = base.exitCriteria;
+    }
+    return merged;
+}
+function buildDraftPrompt(base, jiraData) {
+    return `You are generating a fully structured QA sign-off payload as strict JSON.
+Return only JSON object matching the exact keys from the schema below.
+
+Context:
+- Project: ${String(jiraData.projectName || 'Unknown')}
+- Story: ${String(jiraData.summary || 'Unknown')}
+- Sprint: ${String(jiraData.sprintName || 'Unknown')}
+- Linked defects: ${Array.isArray(jiraData.linkedDefects) ? jiraData.linkedDefects.length : 0}
+- Existing defaults: ${JSON.stringify(base)}
+
+Requirements:
+- Preserve technical accuracy from Jira context.
+- Fill missing narrative fields with concise enterprise QA language.
+- For unknown optional text, use "NA".
+- Keep signoffResponse one of:
+  - "QA Signed off and Accepted"
+  - "No QA Sign-off - Not Accepted until issues below are addressed"
+  - "QA Sign-off Provisional - Accepted provided issues below are addressed"
+- Keep arrays as arrays and defectMatrix with numeric counts.
+- Do not include markdown or explanation.
+`;
+}
+async function generateStructuredSignoffPayload(jiraData, existingAnswers) {
+    const base = buildBaseDraftFromJira(jiraData);
+    const mergedBase = mergeDraftWithExisting(base, existingAnswers || {});
+    try {
+        const response = await getOpenAI().chat.completions.create({
+            model: process.env.COPILOT_MODEL || 'gpt-4o',
+            messages: [
+                {
+                    role: 'system',
+                    content: 'You generate strict JSON payloads for QA sign-off automation. Output JSON only.',
+                },
+                {
+                    role: 'user',
+                    content: buildDraftPrompt(mergedBase, jiraData),
+                },
+            ],
+            temperature: 0.2,
+        });
+        const content = response.choices[0]?.message?.content || '';
+        const jsonMatch = content.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) {
+            return mergedBase;
+        }
+        const parsed = JSON.parse(jsonMatch[0]);
+        return mergeDraftWithExisting(mergedBase, parsed);
+    }
+    catch (error) {
+        console.error('[AI] Structured sign-off generation failed:', error.message);
+        return mergedBase;
+    }
+}
+function validateSignoffPayload(payload) {
+    const normalized = mergeDraftWithExisting(buildBaseDraftFromJira({}), payload);
+    const errors = [];
+    const mustBeNonEmpty = [
+        ['projectTitle', normalized.projectTitle],
+        ['projectPrjId', normalized.projectPrjId],
+        ['sprintName', normalized.sprintName],
+        ['projectDescription', normalized.projectDescription],
+        ['inScopeItems', normalized.inScopeItems],
+        ['signoffResponse', normalized.signoffResponse],
+        ['preparedBy', normalized.preparedBy],
+        ['documentOwner', normalized.documentOwner || ''],
+        ['productOwner', normalized.productOwner || ''],
+        ['scrumMaster', normalized.scrumMaster || ''],
+    ];
+    for (const [field, value] of mustBeNonEmpty) {
+        if (!String(value || '').trim()) {
+            errors.push(`${field} is required`);
+        }
+    }
+    if (!Array.isArray(normalized.applicationsUnderTest) || normalized.applicationsUnderTest.length === 0) {
+        errors.push('applicationsUnderTest must contain at least one entry');
+    }
+    if (!Array.isArray(normalized.deliverablesCompleted) || normalized.deliverablesCompleted.length === 0) {
+        errors.push('deliverablesCompleted must contain at least one entry');
+    }
+    if (!Array.isArray(normalized.exitCriteria) || normalized.exitCriteria.length === 0) {
+        errors.push('exitCriteria must contain at least one entry');
+    }
+    const allowedResponses = new Set([
+        'QA Signed off and Accepted',
+        'No QA Sign-off - Not Accepted until issues below are addressed',
+        'QA Sign-off Provisional - Accepted provided issues below are addressed',
+    ]);
+    if (!allowedResponses.has(normalized.signoffResponse)) {
+        errors.push('signoffResponse must be one of the allowed options');
+    }
+    return {
+        valid: errors.length === 0,
+        errors,
+        normalizedPayload: normalized,
+    };
+}
+function clampLine(value, maxChars) {
+    const normalized = String(value || '').replace(/\s+/g, ' ').trim();
+    if (!normalized) {
+        return 'NA';
+    }
+    if (normalized.length <= maxChars) {
+        return normalized;
+    }
+    return `${normalized.slice(0, Math.max(0, maxChars - 1)).trim()}…`;
+}
+function extractListItems(text) {
+    return String(text || '')
+        .split(/\r?\n|[;|]+/)
+        .flatMap((segment) => segment.split(/,(?=\s*[A-Za-z])/))
+        .map((segment) => segment.trim())
+        .filter(Boolean)
+        .map((segment) => segment.replace(/^TC\d+[_\s-]+/i, '').trim());
+}
+function compactCaseListText(value, maxItems, maxCharsPerItem) {
+    const uniqueItems = Array.from(new Set(extractListItems(value)))
+        .map((item) => clampLine(item, maxCharsPerItem))
+        .filter(Boolean)
+        .slice(0, maxItems);
+    if (uniqueItems.length === 0) {
+        return 'NA';
+    }
+    return uniqueItems.join('\n');
+}
+function applyNarrativeConstraints(input, options = {}) {
+    const preserveJiraTestCaseContent = !!options.preserveJiraTestCaseContent;
+    const normalizedDeliverables = (input.deliverablesCompleted || [])
+        .flatMap((line) => extractListItems(line))
+        .map((line) => clampLine(line, 120))
+        .filter(Boolean);
+    const deliverables = Array.from(new Set(normalizedDeliverables)).slice(0, 10);
+    return {
+        projectDescription: preserveJiraTestCaseContent
+            ? compactCaseListText(input.projectDescription, 10, 120)
+            : clampLine(input.projectDescription, 260),
+        inScopeItems: preserveJiraTestCaseContent
+            ? compactCaseListText(input.inScopeItems, 12, 120)
+            : clampLine(input.inScopeItems, 280),
+        outOfScopeItems: clampLine(input.outOfScopeItems, 220),
+        outstandingIssues: clampLine(input.outstandingIssues, 220),
+        additionalComments: clampLine(input.additionalComments, 220),
+        defectSummary: clampLine(input.defectSummary, 240),
+        deliverablesCompleted: deliverables.length > 0 ? deliverables : ['NA'],
+    };
+}
+function buildNarrativeRefinementPrompt(input, options = {}) {
+    const preserveJiraTestCaseContent = !!options.preserveJiraTestCaseContent;
+    return `Rewrite and compact the following QA sign-off narrative fields for DOCX output.
+Return strict JSON only with keys:
+projectDescription, inScopeItems, outOfScopeItems, outstandingIssues, additionalComments, defectSummary, deliverablesCompleted
+
+Rules:
+- Keep meaning and facts.
+- Remove redundant wording.
+- Use concise enterprise QA style.
+- Never output empty values; use "NA" when unknown.
+- Keep each field under a short paragraph footprint.
+- deliverablesCompleted must be an array of short lines.
+${preserveJiraTestCaseContent ? '- DO NOT summarize, merge, or paraphrase projectDescription/inScopeItems/deliverablesCompleted. Preserve item-level wording from linked Jira test cases, only clean formatting and remove duplicates.' : ''}
+
+Input:
+${JSON.stringify(input)}`;
+}
+async function refineNarrativesForTemplate(input, options = {}) {
+    const constrainedInput = applyNarrativeConstraints(input, options);
+    const apiKeyConfigured = !!process.env.GITHUB_COPILOT_PAT;
+    if (!apiKeyConfigured) {
+        return {
+            ...constrainedInput,
+            usedAI: false,
+        };
+    }
+    try {
+        const response = await getOpenAI().chat.completions.create({
+            model: process.env.COPILOT_MODEL || 'gpt-4o',
+            messages: [
+                {
+                    role: 'system',
+                    content: 'You are a QA writing assistant. Return strict JSON only.',
+                },
+                {
+                    role: 'user',
+                    content: buildNarrativeRefinementPrompt(constrainedInput, options),
+                },
+            ],
+            temperature: 0.2,
+        });
+        const content = response.choices[0]?.message?.content || '';
+        const jsonMatch = content.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) {
+            return {
+                ...constrainedInput,
+                usedAI: false,
+            };
+        }
+        const parsed = JSON.parse(jsonMatch[0]);
+        const mergedBase = {
+            ...constrainedInput,
+            ...parsed,
+            deliverablesCompleted: Array.isArray(parsed.deliverablesCompleted)
+                ? parsed.deliverablesCompleted.map((value) => String(value || ''))
+                : constrainedInput.deliverablesCompleted,
+        };
+        const merged = applyNarrativeConstraints(mergedBase, options);
+        if (options.preserveJiraTestCaseContent) {
+            merged.projectDescription = constrainedInput.projectDescription;
+            merged.inScopeItems = constrainedInput.inScopeItems;
+            merged.deliverablesCompleted = constrainedInput.deliverablesCompleted;
+        }
+        return {
+            ...merged,
+            usedAI: true,
+        };
+    }
+    catch (error) {
+        console.warn('[AI] Narrative refinement failed, using deterministic constraints:', error.message);
+        return {
+            ...constrainedInput,
+            usedAI: false,
+        };
+    }
+}

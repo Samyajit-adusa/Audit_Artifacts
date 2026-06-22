@@ -1,0 +1,27 @@
+import { BrowserRouter as Router, Routes, Route } from 'react-router-dom'
+import Dashboard from './pages/Dashboard'
+import SignOffWizard from './pages/SignOffWizard'
+import ApprovalTracker from './pages/ApprovalTracker'
+import ApprovalPage from './pages/ApprovalPage'
+import SubmissionsPage from './pages/SubmissionsPage'
+import ExecutiveDashboard from './pages/ExecutiveDashboard'
+import Layout from './components/Layout'
+
+function App() {
+  return (
+    <Router>
+      <Layout>
+        <Routes>
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/executive" element={<ExecutiveDashboard />} />
+          <Route path="/signoff/new/:projectId" element={<SignOffWizard />} />
+          <Route path="/tracker" element={<ApprovalTracker />} />
+          <Route path="/submissions" element={<SubmissionsPage />} />
+          <Route path="/approvals/:signoffId" element={<ApprovalPage />} />
+        </Routes>
+      </Layout>
+    </Router>
+  )
+}
+
+export default App

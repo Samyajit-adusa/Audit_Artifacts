@@ -1,0 +1,78 @@
+import express from 'express';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import cron from 'node-cron';
+import { projectsRouter } from './routes/projects';
+import { signoffRouter } from './routes/signoff';
+import { approvalsRouter } from './routes/approvals';
+import { runReminderJob } from './jobs/reminderJob';
+import { initializeDatabase, db, query } from './db-mysql';
+import path from 'path';
+
+dotenv.config({ path: path.resolve(__dirname, '..', '..', '.env') });
+
+// Initialize MySQL database and schema
+initializeDatabase().then(() => {
+  console.log('Database initialized (MySQL)');
+}).catch(err => {
+  console.error('Failed to initialize database:', err);
+  process.exit(1);
+});
+
+const app = express();
+const PORT = process.env.PORT || 3001;
+
+// Middleware
+app.use(cors());
+app.use(express.json());
+
+// Health check
+app.get('/health', (_req, res) => {
+  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+// Current user endpoint (returns the first/default user with approver status)
+app.get('/api/users/me', async (_req, res) => {
+  try {
+    const result = await query('SELECT * FROM users LIMIT 1');
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'No user found' });
+    }
+    const user = result.rows[0] as Record<string, unknown>;
+    // Check if user has any approval records (makes them an approver)
+    const approvalCheck = await query(
+      'SELECT COUNT(*) as count FROM approvals WHERE approver_id = ?',
+      [user.id]
+    );
+    const isApprover = Number((approvalCheck.rows[0] as Record<string, unknown>).count) > 0 || user.role === 'approver' || user.role === 'admin';
+    res.json({ ...user, is_approver: isApprover });
+  } catch (error) {
+    console.error('Error fetching user:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// Routes
+app.use('/api/projects', projectsRouter);
+app.use('/api/signoff', signoffRouter);
+app.use('/api/approvals', approvalsRouter);
+
+// Scheduled reminder job - runs every hour
+cron.schedule('0 * * * *', async () => {
+  console.log('[Reminder Job] Running approval reminder check...');
+  await runReminderJob();
+});
+
+// Start server
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+});
+
+// Graceful shutdown
+process.on('SIGTERM', async () => {
+  const { closeDatabase } = await import('./db-mysql');
+  await closeDatabase();
+  process.exit(0);
+});
+
+export default app;
