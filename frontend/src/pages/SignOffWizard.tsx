@@ -76,10 +76,26 @@ export default function SignOffWizard() {
   const [highlightedQuestionId, setHighlightedQuestionId] = useState<string>('')
   const [currentUserId, setCurrentUserId] = useState<string>('')
   const [resubmissionContextLoaded, setResubmissionContextLoaded] = useState(false)
+  const [documentOwnerMode, setDocumentOwnerMode] = useState<'same-as-po' | 'na' | null>(null)
+  const [projectIds, setProjectIds] = useState<Array<{ id: string; prj_id: string; label: string }>>([])
+  const [selectedProjectId, setSelectedProjectId] = useState<string>('')
   const questionElementRefs = useRef<Record<string, HTMLDivElement | null>>({})
 
   useEffect(() => {
     axios.get('/api/users/me').then(res => setCurrentUserId(res.data.id)).catch(() => {})
+  }, [])
+
+  // Fetch project IDs for dropdown
+  useEffect(() => {
+    axios
+      .get('/api/projects/list/ids')
+      .then((res) => {
+        console.log('[SignOffWizard] Fetched project IDs:', res.data)
+        setProjectIds(res.data || [])
+      })
+      .catch((err) => {
+        console.error('Failed to fetch project IDs:', err)
+      })
   }, [])
 
   useEffect(() => {
@@ -316,7 +332,7 @@ export default function SignOffWizard() {
 
     // Build full project title: "PRJ_ID_ ProjectName _ StorySummary"
     const storyShort = jiraData?.summary?.replace(/\s*-\s*QA Test Execution$/i, '') || ''
-    const rawPrjId = (getAnswer('project_prj_id', 'q_project_prj_id') as string) || jiraData?.projectKey || ''
+    const rawPrjId = selectedProjectId || (getAnswer('project_prj_id', 'q_project_prj_id') as string) || jiraData?.projectKey || ''
     const prjMatch = rawPrjId.match(/PRJ\d+/i)
     const prjId = prjMatch ? prjMatch[0].toUpperCase() : rawPrjId
     const fullProjectTitle = prjId && jiraData?.projectName
@@ -348,7 +364,7 @@ export default function SignOffWizard() {
       preparedDate: new Date().toLocaleDateString('en-US'),
       storyName: (getAnswer('reference_document_title', 'q_reference_document_title') as string) || 'NA',
       storyOwner: jiraData?.assignee || '',
-      documentOwner: (getAnswer('document_owner', 'q_document_owner') as string) || 'NA',
+      documentOwner: documentOwnerMode === 'same-as-po' ? ((getAnswer('product_owner', 'q_product_owner') as string) || '') : documentOwnerMode === 'na' ? '' : (getAnswer('document_owner', 'q_document_owner') as string) || 'NA',
       productOwner: (getAnswer('product_owner', 'q_product_owner') as string) || '',
       scrumMaster: (getAnswer('scrum_master', 'q_scrum_master') as string) || '',
       version: '0.1',
@@ -376,6 +392,7 @@ export default function SignOffWizard() {
     setGenerating(true)
     try {
       const formData = buildFormDataFromCurrentInputs()
+      console.log('[SignOff] Generating with formData:', formData)
 
       await axios.post('/api/signoff/generate', {
         projectId,
@@ -388,9 +405,10 @@ export default function SignOffWizard() {
       })
 
       setStep('complete')
-    } catch (error) {
-      console.error('Failed to generate sign-off:', error)
-      alert('Failed to generate sign-off document. Please try again.')
+    } catch (error: unknown) {
+      const errorMsg = (error as any)?.response?.data?.error || (error as Error).message || 'Unknown error'
+      console.error('Failed to generate sign-off:', error, 'Message:', errorMsg)
+      alert(`Failed to generate sign-off document: ${errorMsg}`)
     } finally {
       setGenerating(false)
     }
@@ -566,7 +584,67 @@ export default function SignOffWizard() {
                               {q.question} {q.required && <span className="text-red-500">*</span>}
                             </label>
 
-                            {q.type === 'text' && (
+                            {/* Special handling for document_owner field */}
+                            {q.fieldMapping === 'document_owner' && (
+                              <div className="space-y-2">
+                                <div className="flex items-center gap-3">
+                                  <input
+                                    type="checkbox"
+                                    id="po-checkbox"
+                                    checked={documentOwnerMode === 'same-as-po'}
+                                    onChange={() => {
+                                      setDocumentOwnerMode('same-as-po')
+                                      handleAnswerChange(q.id, 'same-as-po')
+                                    }}
+                                    className="w-4 h-4 rounded border-slate-300 text-cyan-700 focus:ring-cyan-700/30"
+                                  />
+                                  <label htmlFor="po-checkbox" className="text-sm text-slate-700">Same as Product Owner</label>
+                                </div>
+                                <div className="flex items-center gap-3">
+                                  <input
+                                    type="checkbox"
+                                    id="na-checkbox"
+                                    checked={documentOwnerMode === 'na'}
+                                    onChange={() => {
+                                      setDocumentOwnerMode('na')
+                                      handleAnswerChange(q.id, 'na')
+                                    }}
+                                    className="w-4 h-4 rounded border-slate-300 text-cyan-700 focus:ring-cyan-700/30"
+                                  />
+                                  <label htmlFor="na-checkbox" className="text-sm text-slate-700">N/A</label>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Special handling for project_prj_id field */}
+                            {q.fieldMapping === 'project_prj_id' && (
+                              <div className="space-y-2">
+                                <div className="relative">
+                                  <select
+                                    value={selectedProjectId}
+                                    onChange={(e) => {
+                                      setSelectedProjectId(e.target.value)
+                                      // Also update the answer for fallback behavior
+                                      handleAnswerChange(q.id, e.target.value)
+                                    }}
+                                    className={`w-full px-4 py-2.5 border rounded-xl focus:ring-2 focus:ring-cyan-700/30 focus:border-cyan-700/50 ${
+                                      missingRequiredFields.includes(q.id) || missingRequiredFields.includes(q.fieldMapping)
+                                        ? 'border-red-300 bg-red-50/40'
+                                        : 'border-slate-300'
+                                    }`}
+                                  >
+                                    <option value="">Select a project...</option>
+                                    {projectIds.map((proj) => (
+                                      <option key={proj.id} value={proj.prj_id}>
+                                        {proj.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </div>
+                            )}
+
+                            {q.type === 'text' && q.fieldMapping !== 'document_owner' && q.fieldMapping !== 'project_prj_id' && (
                               <input
                                 type="text"
                                 value={(answers[q.id] as string) || ''}

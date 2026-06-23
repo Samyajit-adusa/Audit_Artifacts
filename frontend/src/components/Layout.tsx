@@ -1,6 +1,7 @@
-import { ReactNode } from 'react'
+import { ReactNode, useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { LayoutDashboard, FileCheck, ClipboardCheck, Send, ChartNoAxesCombined } from 'lucide-react'
+import { LayoutDashboard, FileCheck, ClipboardCheck, Send, ChartNoAxesCombined, ShieldCheck } from 'lucide-react'
+import axios from 'axios'
 
 interface LayoutProps {
   children: ReactNode
@@ -8,12 +9,21 @@ interface LayoutProps {
 
 export default function Layout({ children }: LayoutProps) {
   const location = useLocation()
+  const [currentUser, setCurrentUser] = useState<{ name?: string; email?: string; role?: string } | null>(null)
+
+  useEffect(() => {
+    axios
+      .get('/api/users/me')
+      .then((response) => setCurrentUser(response.data || null))
+      .catch(() => setCurrentUser(null))
+  }, [])
 
   const navItems = [
     { path: '/', label: 'Dashboard', icon: LayoutDashboard },
     { path: '/executive', label: 'Executive Dashboard', icon: ChartNoAxesCombined },
     { path: '/tracker', label: 'Approval Tracker', icon: ClipboardCheck },
     { path: '/submissions', label: 'My Submissions', icon: Send },
+    { path: '/users', label: 'User Management', icon: ShieldCheck },
   ]
 
   return (
@@ -28,6 +38,13 @@ export default function Layout({ children }: LayoutProps) {
             <p className="text-xs text-slate-500">Automation System</p>
           </div>
         </div>
+        {currentUser?.email && (
+          <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+            <p className="text-[11px] text-slate-500">Using app as</p>
+            <p className="text-xs font-semibold text-slate-800">{currentUser.name || currentUser.email}</p>
+            <p className="text-[11px] text-slate-500">{currentUser.email} • {String(currentUser.role || '').toLowerCase() || 'unknown'}</p>
+          </div>
+        )}
       </header>
 
       <div className="flex min-h-screen">
@@ -43,6 +60,14 @@ export default function Layout({ children }: LayoutProps) {
                 <p className="text-xs text-slate-500">Automation System</p>
               </div>
             </div>
+            {currentUser?.email && (
+              <div className="mb-6 rounded-xl border border-slate-200 bg-white/70 px-3 py-2">
+                <p className="text-[11px] text-slate-500">Using app as</p>
+                <p className="text-sm font-semibold text-slate-900 truncate">{currentUser.name || currentUser.email}</p>
+                <p className="text-xs text-slate-500 truncate">{currentUser.email}</p>
+                <p className="text-xs text-cyan-700 font-medium mt-0.5">Role: {String(currentUser.role || '').toLowerCase() || 'unknown'}</p>
+              </div>
+            )}
             <nav className="space-y-2">
               {navItems.map((item) => {
                 const Icon = item.icon
@@ -74,7 +99,7 @@ export default function Layout({ children }: LayoutProps) {
 
       {/* Mobile bottom nav */}
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-50 border-t border-slate-200 bg-white/95 backdrop-blur-md">
-        <div className="grid grid-cols-4">
+        <div className="grid grid-cols-5">
           {navItems.map((item) => {
             const Icon = item.icon
             const isActive = location.pathname === item.path

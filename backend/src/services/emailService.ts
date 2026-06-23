@@ -28,6 +28,10 @@ const TRANSIENT_SMTP_ERRORS = new Set([
   'ENOTFOUND',
 ]);
 
+const SMTP_CONNECTION_TIMEOUT_MS = Math.max(5000, Number(process.env.SMTP_CONNECTION_TIMEOUT_MS || '15000'));
+const SMTP_GREETING_TIMEOUT_MS = Math.max(5000, Number(process.env.SMTP_GREETING_TIMEOUT_MS || '15000'));
+const SMTP_SOCKET_TIMEOUT_MS = Math.max(10000, Number(process.env.SMTP_SOCKET_TIMEOUT_MS || '30000'));
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -51,9 +55,9 @@ function getTransporter() {
     host: process.env.SMTP_HOST || 'smtp-us.delhaize.com',
     port: parseInt(process.env.SMTP_PORT || '25'),
     secure: false,
-    connectionTimeout: Math.max(3000, Number(process.env.SMTP_CONNECTION_TIMEOUT_MS || '8000')),
-    greetingTimeout: Math.max(3000, Number(process.env.SMTP_GREETING_TIMEOUT_MS || '8000')),
-    socketTimeout: Math.max(5000, Number(process.env.SMTP_SOCKET_TIMEOUT_MS || '15000')),
+    connectionTimeout: SMTP_CONNECTION_TIMEOUT_MS,
+    greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
+    socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
     tls: {
       rejectUnauthorized: false,
     },
@@ -73,9 +77,9 @@ function getTransporterForHost(host: string) {
     host,
     port: parseInt(process.env.SMTP_PORT || '25'),
     secure: false,
-    connectionTimeout: Math.max(3000, Number(process.env.SMTP_CONNECTION_TIMEOUT_MS || '8000')),
-    greetingTimeout: Math.max(3000, Number(process.env.SMTP_GREETING_TIMEOUT_MS || '8000')),
-    socketTimeout: Math.max(5000, Number(process.env.SMTP_SOCKET_TIMEOUT_MS || '15000')),
+    connectionTimeout: SMTP_CONNECTION_TIMEOUT_MS,
+    greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
+    socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
     tls: {
       rejectUnauthorized: false,
     },

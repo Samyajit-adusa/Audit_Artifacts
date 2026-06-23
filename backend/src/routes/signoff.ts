@@ -271,7 +271,7 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
       console.log('[SignOff] Creating user:', userId);
       await query(
         `INSERT IGNORE INTO users (id, name, email, role) VALUES (?, ?, ?, ?)`,
-        [userId, 'Unknown User', `user-${userId.slice(0, 8)}@adusa.com`, 'creator']
+        [userId, 'Unknown User', `user-${userId.slice(0, 8)}@adusa.com`, 'qa_engineer']
       );
     }
 
@@ -541,11 +541,19 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
           console.log('[SignOff] Inserting new user with id:', approverId, 'email:', approverEmail);
           await query(
             `INSERT INTO users (id, name, email, role) VALUES (?, ?, ?, ?)`,
-            [approverId, approver.name, approverEmail, approver.position || 'approver']
+            [approverId, approver.name, approverEmail, 'approver']
           );
           approver.id = approverId;
         } else {
           approver.id = existing.rows[0].id as string;
+
+          // If the selected approver already exists but is not approver/admin,
+          // promote to approver so they can access approver/admin dashboards.
+          const roleResult = await query('SELECT role FROM users WHERE id = ?', [approver.id]);
+          const existingRole = String((roleResult.rows[0] as { role?: string } | undefined)?.role || '').toLowerCase();
+          if (existingRole !== 'approver' && existingRole !== 'admin') {
+            await query('UPDATE users SET role = ? WHERE id = ?', ['approver', approver.id]);
+          }
         }
 
         const approvalId = generateId();
@@ -708,11 +716,15 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
     res.status(201).json({
       signoff: signoffDoc,
       documentPath,
-      message: 'Sign-off document generated and sent to approvers successfully',
+      message: routedApprovers.length > 0 
+        ? 'Sign-off document generated. Sending to approvers...' 
+        : 'Sign-off document generated successfully.',
     });
   } catch (error) {
-    console.error('Error generating sign-off:', error);
-    res.status(500).json({ error: 'Failed to generate sign-off document' });
+    const errorMsg = error instanceof Error ? error.message : 'Unknown error'
+    const errorStack = error instanceof Error ? error.stack : ''
+    console.error('[SignOff] Error generating sign-off:', errorMsg, errorStack);
+    res.status(500).json({ error: `Failed to generate sign-off document: ${errorMsg}` });
   }
 });
 

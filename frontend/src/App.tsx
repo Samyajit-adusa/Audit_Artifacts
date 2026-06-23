@@ -5,6 +5,7 @@ import ApprovalTracker from './pages/ApprovalTracker'
 import ApprovalPage from './pages/ApprovalPage'
 import SubmissionsPage from './pages/SubmissionsPage'
 import ExecutiveDashboard from './pages/ExecutiveDashboard'
+import UserManagement from './pages/UserManagement'
 import Layout from './components/Layout'
 
 function App() {
@@ -17,6 +18,7 @@ function App() {
           <Route path="/signoff/new/:projectId" element={<SignOffWizard />} />
           <Route path="/tracker" element={<ApprovalTracker />} />
           <Route path="/submissions" element={<SubmissionsPage />} />
+          <Route path="/users" element={<UserManagement />} />
           <Route path="/approvals/:signoffId" element={<ApprovalPage />} />
         </Routes>
       </Layout>

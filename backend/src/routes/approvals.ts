@@ -443,7 +443,7 @@ approvalsRouter.get('/pending/:userId', async (req: Request, res: Response) => {
        FROM approvals a
        JOIN signoff_documents sd ON a.signoff_document_id = sd.id
        JOIN projects p ON sd.project_id = p.id
-       WHERE a.approver_id = ? AND a.status = 'pending'
+       WHERE a.approver_id = ? AND a.status = 'pending' AND sd.status = 'pending_approval'
        ORDER BY a.created_at DESC`,
       [req.params.userId]
     );
@@ -459,6 +459,47 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
   const { comments } = req.body;
 
   try {
+    const approvalContextResult = await query(
+      `SELECT a.id, a.status, a.signoff_document_id, a.approver_id, sd.status as signoff_status
+       FROM approvals a
+       JOIN signoff_documents sd ON sd.id = a.signoff_document_id
+       WHERE a.id = ?`,
+      [req.params.approvalId]
+    );
+
+    if (approvalContextResult.rows.length === 0) {
+      return res.status(404).json({ error: 'Approval not found' });
+    }
+
+    const approvalContext = approvalContextResult.rows[0] as Record<string, unknown>;
+    const signoffDocumentId = String(approvalContext.signoff_document_id || '');
+    const currentApprovalStatus = String(approvalContext.status || '');
+    const currentSignoffStatus = String(approvalContext.signoff_status || '');
+
+    if (currentSignoffStatus !== 'pending_approval') {
+      return res.status(409).json({ error: 'This sign-off was already finalized. Approve/reject is allowed only once.' });
+    }
+
+    if (currentApprovalStatus !== 'pending') {
+      return res.status(409).json({ error: 'This approval entry was already processed.' });
+    }
+
+    const priorDecisionResult = await query(
+      `SELECT id, status, approver_id, approved_at
+       FROM approvals
+       WHERE signoff_document_id = ? AND status IN ('approved', 'rejected')
+       ORDER BY approved_at ASC, created_at ASC
+       LIMIT 1`,
+      [signoffDocumentId]
+    );
+
+    if (priorDecisionResult.rows.length > 0) {
+      const priorDecision = priorDecisionResult.rows[0] as Record<string, unknown>;
+      return res.status(409).json({
+        error: `This sign-off was already ${String(priorDecision.status || 'processed')} by another approver and cannot be changed.`,
+      });
+    }
+
     // Update approval status
     await query(
       `UPDATE approvals SET status = 'approved', approved_at = CURRENT_TIMESTAMP, comments = ?
@@ -478,10 +519,16 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
 
     const approval = result.rows[0] as Record<string, unknown>;
 
+    if (String(approval.status || '') !== 'approved') {
+      return res.status(409).json({ error: 'This sign-off was already finalized by another approver.' });
+    }
+
     // For multiple approvers: ANY approval marks the document as approved
     // Update document status immediately on first approval
     await query(
-      `UPDATE signoff_documents SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      `UPDATE signoff_documents
+       SET status = 'approved', updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND status = 'pending_approval'`,
       [approval.signoff_document_id]
     );
 
@@ -558,6 +605,47 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
   }
 
   try {
+    const approvalContextResult = await query(
+      `SELECT a.id, a.status, a.signoff_document_id, a.approver_id, sd.status as signoff_status
+       FROM approvals a
+       JOIN signoff_documents sd ON sd.id = a.signoff_document_id
+       WHERE a.id = ?`,
+      [req.params.approvalId]
+    );
+
+    if (approvalContextResult.rows.length === 0) {
+      return res.status(404).json({ error: 'Approval not found' });
+    }
+
+    const approvalContext = approvalContextResult.rows[0] as Record<string, unknown>;
+    const signoffDocumentId = String(approvalContext.signoff_document_id || '');
+    const currentApprovalStatus = String(approvalContext.status || '');
+    const currentSignoffStatus = String(approvalContext.signoff_status || '');
+
+    if (currentSignoffStatus !== 'pending_approval') {
+      return res.status(409).json({ error: 'This sign-off was already finalized. Approve/reject is allowed only once.' });
+    }
+
+    if (currentApprovalStatus !== 'pending') {
+      return res.status(409).json({ error: 'This approval entry was already processed.' });
+    }
+
+    const priorDecisionResult = await query(
+      `SELECT id, status, approver_id, approved_at
+       FROM approvals
+       WHERE signoff_document_id = ? AND status IN ('approved', 'rejected')
+       ORDER BY approved_at ASC, created_at ASC
+       LIMIT 1`,
+      [signoffDocumentId]
+    );
+
+    if (priorDecisionResult.rows.length > 0) {
+      const priorDecision = priorDecisionResult.rows[0] as Record<string, unknown>;
+      return res.status(409).json({
+        error: `This sign-off was already ${String(priorDecision.status || 'processed')} by another approver and cannot be changed.`,
+      });
+    }
+
     const taxonomy = classifyRejectionComments(comments);
     const checklist = buildResubmissionChecklist(taxonomy.category, taxonomy.severity, comments);
     
@@ -590,9 +678,15 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
 
     const approval = result.rows[0] as Record<string, unknown>;
 
+    if (String(approval.status || '') !== 'rejected') {
+      return res.status(409).json({ error: 'This sign-off was already finalized by another approver.' });
+    }
+
     // Update document status to rejected
     await query(
-      `UPDATE signoff_documents SET status = 'rejected', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      `UPDATE signoff_documents
+       SET status = 'rejected', updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND status = 'pending_approval'`,
       [approval.signoff_document_id]
     );
 

@@ -19,6 +19,26 @@ projectsRouter.get('/', async (_req: Request, res: Response) => {
   }
 });
 
+// GET project IDs and names for dropdown selection
+projectsRouter.get('/list/ids', async (_req: Request, res: Response) => {
+  try {
+    const result = await query(
+      `SELECT id, prj_id, name
+       FROM projects
+       ORDER BY prj_id ASC`
+    );
+    const mapped = result.rows.map((row: Record<string, unknown>) => ({
+      id: row.id,
+      prj_id: row.prj_id,
+      label: `${String(row.prj_id)} - ${String(row.name)}`,
+    }));
+    res.json(mapped);
+  } catch (error) {
+    console.error('Error fetching project IDs:', error);
+    res.status(500).json({ error: 'Failed to fetch project IDs' });
+  }
+});
+
 // GET single project
 projectsRouter.get('/:id', async (req: Request, res: Response) => {
   try {
@@ -87,7 +107,23 @@ projectsRouter.get('/:id/approvers', async (req: Request, res: Response) => {
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Project not found' });
     }
-    const approvers = JSON.parse((result.rows[0].default_approvers as string) || '[]');
+    const rawDefaultApprovers = (result.rows[0].default_approvers as unknown);
+    let approvers: unknown[] = [];
+
+    if (Array.isArray(rawDefaultApprovers)) {
+      approvers = rawDefaultApprovers;
+    } else if (typeof rawDefaultApprovers === 'string') {
+      const trimmed = rawDefaultApprovers.trim();
+      if (trimmed) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          approvers = Array.isArray(parsed) ? parsed : [];
+        } catch {
+          approvers = [];
+        }
+      }
+    }
+
     res.json(approvers);
   } catch (error) {
     console.error('Error fetching approvers:', error);

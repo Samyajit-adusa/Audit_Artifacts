@@ -49,7 +49,9 @@ export default function ApprovalPage() {
     try {
       await axios.post(`/api/approvals/${approvalId}/approve`, { comments: '' })
       fetchSignoff()
-    } catch (error) {
+    } catch (error: unknown) {
+      const message = (error as any)?.response?.data?.error || 'Failed to approve'
+      alert(message)
       console.error('Failed to approve:', error)
     }
   }
@@ -60,7 +62,9 @@ export default function ApprovalPage() {
     try {
       await axios.post(`/api/approvals/${approvalId}/reject`, { comments })
       fetchSignoff()
-    } catch (error) {
+    } catch (error: unknown) {
+      const message = (error as any)?.response?.data?.error || 'Failed to reject'
+      alert(message)
       console.error('Failed to reject:', error)
     }
   }
@@ -138,7 +142,7 @@ export default function ApprovalPage() {
                     <XCircle className="w-4 h-4" /> Rejected
                   </span>
                 )}
-                {approval.status === 'pending' && (
+                {approval.status === 'pending' && signoff.status === 'pending_approval' && (
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => handleApprove(approval.id)}
@@ -153,6 +157,9 @@ export default function ApprovalPage() {
                       Reject
                     </button>
                   </div>
+                )}
+                {approval.status === 'pending' && signoff.status !== 'pending_approval' && (
+                  <span className="text-sm text-gray-500 font-medium">Finalized by another approver</span>
                 )}
               </div>
             </div>

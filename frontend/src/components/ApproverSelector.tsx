@@ -17,6 +17,9 @@ interface ApproverSelectorProps {
 
 export default function ApproverSelector({ projectId, selectedApprovers, onSelectionChange }: ApproverSelectorProps) {
   const [suggestedApprovers, setSuggestedApprovers] = useState<Approver[]>([])
+  const [directoryApprovers, setDirectoryApprovers] = useState<Approver[]>([])
+  const [selectedDirectoryApproverId, setSelectedDirectoryApproverId] = useState('')
+  const [selectedDirectoryPosition, setSelectedDirectoryPosition] = useState('Approver')
   const [customEmail, setCustomEmail] = useState('')
   const [customName, setCustomName] = useState('')
   const [customPosition, setCustomPosition] = useState('')
@@ -27,11 +30,24 @@ export default function ApproverSelector({ projectId, selectedApprovers, onSelec
 
   async function fetchSuggestedApprovers() {
     try {
-      const response = await axios.get(`/api/projects/${projectId}/approvers`)
-      setSuggestedApprovers(response.data || [])
+      const [projectApproversResponse, directoryResponse] = await Promise.all([
+        axios.get(`/api/projects/${projectId}/approvers`),
+        axios.get('/api/users/approver-directory'),
+      ])
+
+      setSuggestedApprovers(projectApproversResponse.data || [])
+      const directoryRows = Array.isArray(directoryResponse.data) ? directoryResponse.data : []
+      const mappedDirectory = directoryRows.map((row: Approver & { role?: string }) => ({
+        id: row.id,
+        name: row.name,
+        email: row.email,
+        position: row.role === 'admin' ? 'Admin' : 'Approver',
+      }))
+      setDirectoryApprovers(mappedDirectory)
+
       // Auto-select suggested approvers
-      if (response.data?.length > 0 && selectedApprovers.length === 0) {
-        onSelectionChange(response.data)
+      if (projectApproversResponse.data?.length > 0 && selectedApprovers.length === 0) {
+        onSelectionChange(projectApproversResponse.data)
       }
     } catch (error) {
       console.error('Failed to fetch approvers:', error)
@@ -59,6 +75,26 @@ export default function ApproverSelector({ projectId, selectedApprovers, onSelec
     setCustomEmail('')
     setCustomName('')
     setCustomPosition('')
+  }
+
+  function addFromDirectory() {
+    if (!selectedDirectoryApproverId) return
+
+    const selected = directoryApprovers.find((item) => item.id === selectedDirectoryApproverId)
+    if (!selected) return
+
+    const approverToAdd: Approver = {
+      ...selected,
+      position: selectedDirectoryPosition || selected.position || 'Approver',
+    }
+
+    const exists = selectedApprovers.some((item) => item.email.toLowerCase() === approverToAdd.email.toLowerCase())
+    if (!exists) {
+      onSelectionChange([...selectedApprovers, approverToAdd])
+    }
+
+    setSelectedDirectoryApproverId('')
+    setSelectedDirectoryPosition('Approver')
   }
 
   return (
@@ -96,6 +132,40 @@ export default function ApproverSelector({ projectId, selectedApprovers, onSelec
           </div>
         </div>
       )}
+
+      <div>
+        <h3 className="text-sm font-semibold text-slate-700 mb-3">Select From Existing Approvers/Admins</h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <select
+            value={selectedDirectoryApproverId}
+            onChange={(e) => setSelectedDirectoryApproverId(e.target.value)}
+            className="px-3 py-2.5 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-cyan-700/30 focus:border-cyan-700/50"
+          >
+            <option value="">Choose approver/admin from directory</option>
+            {directoryApprovers.map((approver) => (
+              <option key={approver.id} value={approver.id}>
+                {approver.name} ({approver.email})
+              </option>
+            ))}
+          </select>
+
+          <input
+            type="text"
+            value={selectedDirectoryPosition}
+            onChange={(e) => setSelectedDirectoryPosition(e.target.value)}
+            placeholder="Position (e.g., Product Owner)"
+            className="px-3 py-2.5 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-cyan-700/30 focus:border-cyan-700/50"
+          />
+
+          <button
+            onClick={addFromDirectory}
+            disabled={!selectedDirectoryApproverId}
+            className="px-3 py-2.5 bg-cyan-700 text-white border border-cyan-800 rounded-xl hover:bg-cyan-800 disabled:opacity-50"
+          >
+            Add Selected User
+          </button>
+        </div>
+      </div>
 
       {/* Selected Approvers */}
       {selectedApprovers.length > 0 && (
