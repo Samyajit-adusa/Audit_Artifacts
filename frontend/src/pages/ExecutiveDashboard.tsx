@@ -72,13 +72,13 @@ export default function ExecutiveDashboard() {
   const [summary, setSummary] = useState<KpiSummary | null>(null)
   const [delayRisk, setDelayRisk] = useState<DelayRiskResponse | null>(null)
 
-  async function fetchData(windowDays: number): Promise<void> {
+  async function fetchData(windowDays: number, signal?: AbortSignal): Promise<void> {
     try {
       setLoading(true)
       setError('')
       const [summaryRes, riskRes] = await Promise.allSettled([
-        axios.get(`/api/approvals/kpi/summary?days=${windowDays}`),
-        axios.get(`/api/approvals/kpi/predictive-delay-risk?days=${windowDays}`),
+        axios.get(`/api/approvals/kpi/summary?days=${windowDays}`, { signal }),
+        axios.get(`/api/approvals/kpi/predictive-delay-risk?days=${windowDays}`, { signal }),
       ])
 
       const summaryOk = summaryRes.status === 'fulfilled'
@@ -112,7 +112,13 @@ export default function ExecutiveDashboard() {
   }
 
   useEffect(() => {
-    fetchData(days)
+    const controller = new AbortController()
+    fetchData(days, controller.signal).catch((err) => {
+      if (err.name !== 'AbortError') {
+        console.error('Error fetching data:', err)
+      }
+    })
+    return () => controller.abort()
   }, [days])
 
   const topPredictions = useMemo(() => {
@@ -137,7 +143,11 @@ export default function ExecutiveDashboard() {
             <option value={90}>Last 90 days</option>
           </select>
           <button
-            onClick={() => fetchData(days)}
+            onClick={() => fetchData(days).catch((err) => {
+              if (err.name !== 'AbortError') {
+                console.error('Error refreshing data:', err)
+              }
+            })}
             className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700"
           >
             <RefreshCw className="w-4 h-4" /> Refresh

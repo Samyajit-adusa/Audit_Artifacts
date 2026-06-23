@@ -12,12 +12,20 @@ import path from 'path';
 dotenv.config({ path: path.resolve(__dirname, '..', '..', '.env') });
 
 // Initialize MySQL database and schema
-initializeDatabase().then(() => {
-  console.log('Database initialized (MySQL)');
-}).catch(err => {
-  console.error('Failed to initialize database:', err);
-  process.exit(1);
-});
+initializeDatabase()
+  .then(() => {
+    console.log('Database initialized (MySQL)');
+  })
+  .catch(async (err) => {
+    console.error('Failed to initialize database:', err);
+    try {
+      const { closeDatabase } = await import('./db-mysql');
+      await closeDatabase();
+    } catch (closeErr) {
+      console.error('Error closing database on init failure:', closeErr);
+    }
+    process.exit(1);
+  });
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -44,6 +52,9 @@ app.get('/api/users/me', async (_req, res) => {
       'SELECT COUNT(*) as count FROM approvals WHERE approver_id = ?',
       [user.id]
     );
+    if (approvalCheck.rows.length === 0) {
+      return res.status(500).json({ error: 'Invalid approval check result' });
+    }
     const isApprover = Number((approvalCheck.rows[0] as Record<string, unknown>).count) > 0 || user.role === 'approver' || user.role === 'admin';
     res.json({ ...user, is_approver: isApprover });
   } catch (error) {
@@ -70,8 +81,12 @@ app.listen(PORT, () => {
 
 // Graceful shutdown
 process.on('SIGTERM', async () => {
-  const { closeDatabase } = await import('./db-mysql');
-  await closeDatabase();
+  try {
+    const { closeDatabase } = await import('./db-mysql');
+    await closeDatabase();
+  } catch (error) {
+    console.error('Error during graceful shutdown:', error);
+  }
   process.exit(0);
 });
 

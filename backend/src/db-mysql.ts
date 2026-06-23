@@ -36,11 +36,16 @@ export async function initializeDatabase(): Promise<void> {
     const schemaPath = path.join(__dirname, '..', '..', 'database', 'schema-mysql.sql');
     const schema = await fs.readFile(schemaPath, 'utf-8');
     
-    // Split by semicolons and execute each statement
+    // Split by semicolons, strip comment lines from each statement, then execute
     const statements = schema
       .split(';')
-      .map(s => s.trim())
-      .filter(s => s.length > 0 && !s.startsWith('--'));
+      .map(s =>
+        s.split('\n')
+          .filter(line => !line.trim().startsWith('--'))
+          .join('\n')
+          .trim()
+      )
+      .filter(s => s.length > 0);
     
     for (const statement of statements) {
       if (statement.trim()) {
@@ -50,12 +55,16 @@ export async function initializeDatabase(): Promise<void> {
 
     // Seed a default user if none exists
     const [rows] = await connection.query('SELECT COUNT(*) as count FROM users');
-    const userCount = (rows as any)[0].count;
+    const rowArray = rows as Array<Record<string, unknown>>;
+    if (!rowArray || rowArray.length === 0) {
+      throw new Error('Failed to query user count');
+    }
+    const userCount = Number(rowArray[0].count || 0);
     
     if (userCount === 0) {
       await connection.query(
         `INSERT INTO users (id, name, email, role, department) VALUES (?, ?, ?, ?, ?)`,
-        [uuidv4(), 'Mohd Adnan Khan', 'MohdAdnan.Khan@adusa.com', 'qa_engineer', 'QA']
+        [uuidv4(), 'Mohd Adnan Khan', 'MohdAdnan.Khan@adusa.com', 'admin', 'QA']
       );
       console.log('[DB] Default user seeded');
     }
@@ -97,9 +106,14 @@ export function generateId(): string {
 // Close database connection pool
 export async function closeDatabase(): Promise<void> {
   if (pool) {
-    await pool.end();
-    pool = null;
-    console.log('[DB] MySQL connection pool closed');
+    try {
+      await pool.end();
+      pool = null;
+      console.log('[DB] Connection pool closed');
+    } catch (error) {
+      console.error('[DB] Error closing pool:', error);
+      pool = null;
+    }
   }
 }
 

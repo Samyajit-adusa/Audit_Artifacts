@@ -241,7 +241,7 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
       const prjId = formData.projectPrjId || `PRJ-${projectId.slice(0, 8)}`;
       console.log('[SignOff] Creating project:', projectId, 'prj_id:', prjId);
       await query(
-        `INSERT OR IGNORE INTO projects (id, name, prj_id, description) VALUES (?, ?, ?, ?)`,
+        `INSERT IGNORE INTO projects (id, name, prj_id, description) VALUES (?, ?, ?, ?)`,
         [projectId, formData.projectTitle || 'Unknown Project', prjId, formData.projectDescription || '']
       );
     } else if (jiraStoryKey) {
@@ -270,17 +270,20 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
     if (existingUser.rows.length === 0) {
       console.log('[SignOff] Creating user:', userId);
       await query(
-        `INSERT OR IGNORE INTO users (id, name, email, role) VALUES (?, ?, ?, ?)`,
+        `INSERT IGNORE INTO users (id, name, email, role) VALUES (?, ?, ?, ?)`,
         [userId, 'Unknown User', `user-${userId.slice(0, 8)}@adusa.com`, 'creator']
       );
     }
 
     const creatorResult = await query('SELECT email FROM users WHERE id = ?', [userId]);
+    if (creatorResult.rows.length === 0) {
+      return res.status(500).json({ error: 'Failed to retrieve creator email' });
+    }
     const creatorEmail = (creatorResult.rows[0] as { email?: string } | undefined)?.email;
 
 
     const projectDefaultsResult = await query('SELECT default_approvers FROM projects WHERE id = ?', [projectId]);
-    const defaultApproversRaw = (projectDefaultsResult.rows[0] as { default_approvers?: string } | undefined)?.default_approvers;
+    const defaultApproversRaw = projectDefaultsResult.rows.length > 0 ? (projectDefaultsResult.rows[0] as { default_approvers?: string } | undefined)?.default_approvers : undefined;
     let defaultApprovers: Array<Record<string, string>> = [];
     if (defaultApproversRaw) {
       try {
