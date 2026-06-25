@@ -573,7 +573,17 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
       if (docResult.rows.length > 0) {
         const doc = docResult.rows[0] as Record<string, string>;
         const ccEmails = parseCcEmails((doc as Record<string, unknown>).cc_emails);
-        const approverResult = await query('SELECT name, email_signature FROM users WHERE id = ?', [approval.approver_id]);
+        const approversResult = await query(
+  `SELECT u.email
+   FROM approvals a
+   JOIN users u ON a.approver_id = u.id
+   WHERE a.signoff_document_id = ?`,
+  [approval.signoff_document_id]
+);
+        const approverEmails = approversResult.rows
+  .map((row: any) => row.email)
+  .filter(Boolean);
+        const approverResult = await query('SELECT name, email, email_signature FROM users WHERE id = ?', [approval.approver_id]);
         approverName = (approverResult.rows[0] as Record<string, string>)?.name || 'Approver';
         approverSignature = (approverResult.rows[0] as Record<string, string>)?.email_signature || '';
 
@@ -599,6 +609,7 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
         // Send reply using original message ID for threading
         try {
           const emailResult = await sendApprovalNotification(
+            approverEmails,
             doc.creator_email,
             doc.creator_name,
             approverName,

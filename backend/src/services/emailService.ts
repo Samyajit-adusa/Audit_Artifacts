@@ -289,6 +289,7 @@ export async function sendApprovalRequest(
 }
 
 export async function sendApprovalNotification(
+  approverEmails: string[],
   creatorEmail: string,
   creatorName: string,
   approverName: string,
@@ -309,13 +310,28 @@ export async function sendApprovalNotification(
     </div>
   `;
 
-  const result = await sendEmail({
+    //const mergedCc = [...approverEmails, ...(ccEmails || [])];
+    const mergedCc = normalizeEmailList([
+  ...approverEmails,
+  ...(ccEmails || [])
+]);
+
+    const result = await sendEmail({
     to: [creatorEmail],
-    cc: ccEmails,
-    subject: `[Approved] QA Sign-Off - ${projectTitle}`,
+    cc: mergedCc,
+    subject: `Re: [Action Required] QA Sign-Off Approval - ${projectTitle}`,
+    //subject: `[Approved] QA Sign-Off - ${projectTitle}`,
     html,
     ...buildThreadHeaders(inReplyToMessageId),
-  });
+});
+
+  // const result = await sendEmail({
+  //   to: [creatorEmail],
+  //   cc: approverEmails,
+  //   subject: `[Approved] QA Sign-Off - ${projectTitle}`,
+  //   html,
+  //   ...buildThreadHeaders(inReplyToMessageId),
+  // });
 
   return result;
 }
