@@ -41,7 +41,7 @@ export async function runReminderJob(): Promise<void> {
             a.message_id as approval_message_id,
               s.sent_date as approval_request_sent_at,
               u.name as approver_name, u.email as approver_email,
-              sd.project_title, sd.risk_level, sd.cc_emails,
+              sd.project_title, sd.risk_level, sd.cc_emails, sd.thread_message_id,
               cu.name as creator_name, cu.email as creator_email
        FROM approvals a
        JOIN users u ON a.approver_id = u.id
@@ -101,7 +101,7 @@ export async function runReminderJob(): Promise<void> {
           approval.signoff_document_id as string,
           newReminderCount,
           riskLevel,
-          String(approval.approval_message_id || ''),
+          String(approval.thread_message_id || approval.approval_message_id || ''),
           ccEmails
         );
 
@@ -114,7 +114,7 @@ export async function runReminderJob(): Promise<void> {
             approval.project_title as string,
             approval.signoff_document_id as string,
             newReminderCount,
-            String(approval.approval_message_id || ''),
+            String(approval.thread_message_id || approval.approval_message_id || ''),
             ccEmails
           );
 

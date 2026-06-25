@@ -87,8 +87,21 @@ function renderSignatureBlock(signature?: string, fallbackName?: string): string
   `;
 }
 
+function normalizeMessageId(value?: string): string {
+  const raw = String(value || '').trim();
+  if (!raw) {
+    return '';
+  }
+
+  if (raw.startsWith('<') && raw.endsWith('>')) {
+    return raw;
+  }
+
+  return `<${raw.replace(/^<|>$/g, '')}>`;
+}
+
 function buildThreadHeaders(messageId?: string): Pick<EmailOptions, 'inReplyTo' | 'references'> {
-  const normalized = String(messageId || '').trim();
+  const normalized = normalizeMessageId(messageId);
   if (!normalized) {
     return {};
   }
@@ -301,7 +314,7 @@ export async function sendApprovalNotification(
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
       <h2 style="color: #16a34a;">✅ Sign-Off Approved</h2>
-      <p>Hi ${creatorName},</p>
+      <p>Hello ${creatorName},</p>
       <p>Your QA Sign-Off document for <strong>${projectTitle}</strong> has been <strong style="color: #16a34a;">approved</strong> by all designated approvers.</p>
       <p>Final approval was given by <strong>${approverName}</strong>.</p>
       ${renderSignatureBlock(approverSignature, approverName)}
@@ -318,9 +331,8 @@ export async function sendApprovalNotification(
 
     const result = await sendEmail({
     to: [creatorEmail],
-    cc: mergedCc,
-    subject: `Re: [Action Required] QA Sign-Off Approval - ${projectTitle}`,
-    //subject: `[Approved] QA Sign-Off - ${projectTitle}`,
+    cc: ccEmails,
+    subject: `[Approved] QA Sign-Off - ${projectTitle}`,
     html,
     ...buildThreadHeaders(inReplyToMessageId),
 });
@@ -354,7 +366,7 @@ export async function sendRejectionNotification(
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
       <h2 style="color: #dc2626;">Sign-Off Rejected</h2>
-      <p>Hi ${creatorName},</p>
+      <p>Hello ${creatorName},</p>
       <p>Your QA Sign-Off document for <strong>${projectTitle}</strong> has been <strong style="color: #dc2626;">rejected</strong>.</p>
       <p>Rejected by <strong>${approverName}</strong>.</p>
       <p><strong>Comments:</strong></p>
@@ -371,7 +383,7 @@ export async function sendRejectionNotification(
   const result = await sendEmail({
     to: [creatorEmail],
     cc: ccEmails,
-    subject: `[Rejected] QA Sign-Off - ${projectTitle}`,
+    subject: `Re: [Action Required] QA Sign-Off Approval - ${projectTitle}`,
     html,
     ...buildThreadHeaders(inReplyToMessageId),
   });

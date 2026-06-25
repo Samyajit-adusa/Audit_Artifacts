@@ -564,7 +564,7 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
     let approverSignature = '';
     try {
       const docResult = await query(
-        `SELECT sd.project_title, sd.created_by, sd.cc_emails, u.name as creator_name, u.email as creator_email
+        `SELECT sd.project_title, sd.created_by, sd.cc_emails, sd.thread_message_id, u.name as creator_name, u.email as creator_email
          FROM signoff_documents sd JOIN users u ON sd.created_by = u.id
          WHERE sd.id = ?`,
         [approval.signoff_document_id]
@@ -588,7 +588,11 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
         approverSignature = (approverResult.rows[0] as Record<string, string>)?.email_signature || '';
 
         // Get the original message ID for threading (try multiple sources)
-        let originalMessageId = (approval.message_id as string) || '';
+        let originalMessageId = String((doc as Record<string, unknown>).thread_message_id || '');
+
+        if (!originalMessageId) {
+          originalMessageId = String((approval.message_id as string) || '');
+        }
 
         if (!originalMessageId) {
           const messageIdResult = await query(
@@ -765,7 +769,7 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
     // Notify creator about rejection (non-fatal if email fails)
     try {
       const docResult = await query(
-        `SELECT sd.project_title, sd.created_by, sd.cc_emails, u.name as creator_name, u.email as creator_email
+        `SELECT sd.project_title, sd.created_by, sd.cc_emails, sd.thread_message_id, u.name as creator_name, u.email as creator_email
          FROM signoff_documents sd LEFT JOIN users u ON sd.created_by = u.id
          WHERE sd.id = ?`,
         [approval.signoff_document_id]
@@ -774,7 +778,11 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
       if (docResult.rows.length > 0) {
         const doc = docResult.rows[0] as Record<string, string>;
         const ccEmails = parseCcEmails((doc as Record<string, unknown>).cc_emails);
-        let originalMessageId = (approval.message_id as string) || '';
+        let originalMessageId = String((doc as Record<string, unknown>).thread_message_id || '');
+
+        if (!originalMessageId) {
+          originalMessageId = String((approval.message_id as string) || '');
+        }
 
         if (!originalMessageId) {
           const messageResult = await query(
