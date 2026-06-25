@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS signoff_documents (
     defect_summary TEXT,
     execution_report_link TEXT,
     risk_level VARCHAR(20) DEFAULT 'low',
+    cc_emails TEXT,
     hidden_in_tracker BOOLEAN NOT NULL DEFAULT FALSE,
     -- Metadata
     document_path TEXT,

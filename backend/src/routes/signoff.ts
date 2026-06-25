@@ -19,6 +19,56 @@ type RequesterContext = {
   role: string;
 };
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/i;
+
+function normalizeCcEmails(value: unknown): { emails: string[]; invalid: string[] } {
+  let rawEntries: unknown[] = [];
+  if (Array.isArray(value)) {
+    rawEntries = value;
+  } else {
+    const text = String(value || '').trim();
+    if (text.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) {
+          rawEntries = parsed;
+        }
+      } catch {
+        rawEntries = [];
+      }
+    }
+
+    if (rawEntries.length === 0 && text) {
+      rawEntries = text
+        .split(/[\n,;]+/)
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+    }
+  }
+
+  const seen = new Set<string>();
+  const emails: string[] = [];
+  const invalid: string[] = [];
+
+  for (const entry of rawEntries) {
+    const email = String(entry || '').trim().toLowerCase();
+    if (!email) {
+      continue;
+    }
+    if (!EMAIL_REGEX.test(email)) {
+      invalid.push(email);
+      continue;
+    }
+    if (seen.has(email)) {
+      continue;
+    }
+    seen.add(email);
+    emails.push(email);
+  }
+
+  return { emails, invalid };
+}
+
 function normalizeAdditionalComments(value: unknown): string {
   const raw = String(value || '').trim();
   if (!raw) return 'NA';
@@ -228,13 +278,24 @@ signoffRouter.post('/generate-draft', async (req: Request, res: Response) => {
 
 // POST - Generate sign-off document
 signoffRouter.post('/generate', async (req: Request, res: Response) => {
-  const { projectId, userId, jiraStoryKey, jiraStoryUrl, formData, approverIds, resubmissionFromSignoffId } = req.body;
+  const { projectId, userId, jiraStoryKey, jiraStoryUrl, formData, approverIds, resubmissionFromSignoffId, ccEmails } = req.body;
 
   if (!projectId || !userId || !formData) {
     return res.status(400).json({ error: 'projectId, userId, and formData are required' });
   }
 
   try {
+    const parsedCc = normalizeCcEmails(ccEmails);
+    if (parsedCc.invalid.length > 0) {
+      return res.status(400).json({
+        error: `Invalid CC email address(es): ${parsedCc.invalid.slice(0, 5).join(', ')}`,
+      });
+    }
+    if (parsedCc.emails.length > 25) {
+      return res.status(400).json({ error: 'Too many CC addresses. Maximum allowed is 25.' });
+    }
+    let resolvedCcEmails = [...parsedCc.emails];
+
     // Ensure project exists
     const existingProject = await query('SELECT id, prj_id, jira_project_key FROM projects WHERE id = ?', [projectId]);
     if (existingProject.rows.length === 0) {
@@ -313,7 +374,7 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
 
     if (resubmissionFromSignoffId) {
       const sourceResult = await query(
-        `SELECT id, created_by, status
+        `SELECT id, created_by, status, cc_emails
          FROM signoff_documents
          WHERE id = ?`,
         [resubmissionFromSignoffId]
@@ -326,6 +387,15 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
         const isRejected = String(source.status || '') === 'rejected';
 
         if (isOwner && isRejected) {
+          if (resolvedCcEmails.length === 0) {
+            try {
+              const sourceCc = normalizeCcEmails(source.cc_emails).emails;
+              resolvedCcEmails = sourceCc;
+            } catch {
+              resolvedCcEmails = [];
+            }
+          }
+
           if (routedApprovers.length === 0) {
             const sourceApproversResult = await query(
               `SELECT a.approver_id as id, u.name, u.email, a.position
@@ -485,8 +555,8 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
         deliverables_completed, in_scope_items, out_of_scope_items,
         signoff_response, outstanding_issues, additional_comments,
         exit_criteria, defect_matrix, test_evidences, defect_summary,
-        execution_report_link, risk_level, document_path, generated_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`,
+        execution_report_link, risk_level, cc_emails, document_path, generated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`,
       // RETURNING *`
       [
         signoffId, projectId, userId, jiraStoryKey, jiraStoryUrl, 'pending_approval',
@@ -497,6 +567,7 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
         preparedFormData.outstandingIssues, normalizedComments,
         JSON.stringify(preparedFormData.exitCriteria || []), JSON.stringify(preparedFormData.defectMatrix || {}),
         preparedFormData.testEvidences, preparedFormData.defectSummary, preparedFormData.executionReportLink, risk.level,
+        JSON.stringify(resolvedCcEmails),
         documentPath
       ]
     );
@@ -516,6 +587,7 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
       metadata: {
         projectId,
         riskLevel: risk.level,
+        ccCount: resolvedCcEmails.length,
         approverCount: routedApprovers.length,
         jiraStoryKey: jiraStoryKey || null,
         narrativeCompactionWithAI: refinedNarratives.usedAI,
@@ -655,7 +727,8 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
                 rejectionDetails.checklist,
                 documentPath,
                 threadMessageId || undefined,
-                creatorSignature
+                creatorSignature,
+                resolvedCcEmails
               );
             } else {
               // Regular approval request
@@ -668,7 +741,8 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
                 creatorEmail,
                 risk.level,
                 threadMessageId || undefined,
-                creatorSignature
+                creatorSignature,
+                resolvedCcEmails
               );
             }
 

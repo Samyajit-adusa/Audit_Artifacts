@@ -18,6 +18,33 @@ interface EmailResult {
   messageId: string;
 }
 
+function normalizeEmailList(values: string[] | undefined): string[] {
+  if (!values || values.length === 0) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+
+  for (const value of values) {
+    const email = String(value || '').trim().toLowerCase();
+    if (!email || seen.has(email)) {
+      continue;
+    }
+    seen.add(email);
+    normalized.push(email);
+  }
+
+  return normalized;
+}
+
+function sanitizeRecipients(to: string[], cc?: string[]): { to: string[]; cc: string[] } {
+  const normalizedTo = normalizeEmailList(to);
+  const toSet = new Set(normalizedTo);
+  const normalizedCc = normalizeEmailList(cc).filter((email) => !toSet.has(email));
+  return { to: normalizedTo, cc: normalizedCc };
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -158,10 +185,11 @@ function getSmtpHosts(): string[] {
 }
 
 export async function sendEmail(options: EmailOptions): Promise<EmailResult> {
+  const recipients = sanitizeRecipients(options.to, options.cc);
   const mailOptions: Record<string, unknown> = {
     from: options.from || process.env.SMTP_FROM || process.env.SMTP_USER,
-    to: options.to.join(', '),
-    cc: options.cc?.length ? options.cc.join(', ') : undefined,
+    to: recipients.to.join(', '),
+    cc: recipients.cc.length ? recipients.cc.join(', ') : undefined,
     replyTo: options.replyTo,
     subject: options.subject,
     html: options.html,
@@ -224,7 +252,8 @@ export async function sendApprovalRequest(
   creatorEmail?: string,
   riskLevel?: 'low' | 'medium' | 'high',
   inReplyToMessageId?: string,
-  creatorSignature?: string
+  creatorSignature?: string,
+  ccEmails?: string[]
 ): Promise<EmailResult> {
   const approvalLink = `${process.env.APP_URL || 'http://localhost:3000'}/approvals/${signoffId}`;
   const normalizedApprovers = approverEmails.map((email) => (email || '').trim().toLowerCase());
@@ -249,7 +278,7 @@ export async function sendApprovalRequest(
   const riskPrefix = riskLevel && riskLevel !== 'low' ? `[${riskLevel.toUpperCase()} RISK] ` : '';
   const result = await sendEmail({
     to: approverEmails,
-    cc: shouldCcCreator ? [creatorEmail as string] : undefined,
+    cc: [...(ccEmails || []), ...(shouldCcCreator ? [creatorEmail as string] : [])],
     subject: `${riskPrefix}[Action Required] QA Sign-Off Approval - ${projectTitle}`,
     html,
     attachments: [{ filename: `SignOff_${projectTitle}.docx`, path: documentPath }],
@@ -267,7 +296,8 @@ export async function sendApprovalNotification(
   approverName: string,
   projectTitle: string,
   inReplyToMessageId: string,
-  approverSignature?: string
+  approverSignature?: string,
+  ccEmails?: string[]
 ): Promise<EmailResult> {
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -283,6 +313,7 @@ export async function sendApprovalNotification(
 
   const result = await sendEmail({
     to: [creatorEmail],
+    cc: ccEmails,
     subject: `[Approved] QA Sign-Off - ${projectTitle}`,
     html,
     ...buildThreadHeaders(inReplyToMessageId),
@@ -299,7 +330,8 @@ export async function sendRejectionNotification(
   rejectionComments: string,
   inReplyToMessageId: string,
   checklistItems?: string[],
-  approverSignature?: string
+  approverSignature?: string,
+  ccEmails?: string[]
 ): Promise<EmailResult> {
   const checklistHtml = checklistItems && checklistItems.length > 0
     ? `<p><strong>Resubmission Checklist:</strong></p><ul>${checklistItems.map((item) => `<li>${item}</li>`).join('')}</ul>`
@@ -324,6 +356,7 @@ export async function sendRejectionNotification(
 
   const result = await sendEmail({
     to: [creatorEmail],
+    cc: ccEmails,
     subject: `[Rejected] QA Sign-Off - ${projectTitle}`,
     html,
     ...buildThreadHeaders(inReplyToMessageId),
@@ -343,7 +376,8 @@ export async function sendResubmissionEmail(
   checklistItems: string[],
   documentPath: string,
   inReplyToMessageId?: string,
-  creatorSignature?: string
+  creatorSignature?: string,
+  ccEmails?: string[]
 ): Promise<EmailResult> {
   const appUrl = process.env.APP_URL || 'http://localhost:3000';
   const approvalLink = `${appUrl}/approvals/${signoffId}`;
@@ -393,6 +427,7 @@ export async function sendResubmissionEmail(
 
   return sendEmail({
     to: [approverEmail],
+    cc: ccEmails,
     subject: `[Resubmitted] QA Sign-Off: ${projectTitle}`,
     html,
     attachments: [{ filename: `SignOff_${projectTitle}_Resubmitted.docx`, path: documentPath }],
@@ -407,7 +442,8 @@ export async function sendReminderEmail(
   signoffId: string,
   reminderCount: number,
   riskLevel?: 'low' | 'medium' | 'high',
-  inReplyToMessageId?: string
+  inReplyToMessageId?: string,
+  ccEmails?: string[]
 ): Promise<EmailResult> {
   const approvalLink = `${process.env.APP_URL || 'http://localhost:3000'}/approvals/${signoffId}`;
 
@@ -429,6 +465,7 @@ export async function sendReminderEmail(
 
   const result = await sendEmail({
     to: [approverEmail],
+    cc: ccEmails,
     subject: `${riskPrefix}[Reminder ${reminderCount}] QA Sign-Off Approval Pending - ${projectTitle}`,
     html,
     ...buildThreadHeaders(inReplyToMessageId),
@@ -445,7 +482,8 @@ export async function sendHighRiskEscalationEmail(
   projectTitle: string,
   signoffId: string,
   reminderCount: number,
-  inReplyToMessageId?: string
+  inReplyToMessageId?: string,
+  ccEmails?: string[]
 ): Promise<EmailResult> {
   const approvalLink = `${process.env.APP_URL || 'http://localhost:3000'}/approvals/${signoffId}`;
   const html = `
@@ -465,6 +503,7 @@ export async function sendHighRiskEscalationEmail(
 
   return sendEmail({
     to: [creatorEmail],
+    cc: ccEmails,
     subject: `[Escalation][High Risk] QA Sign-Off Pending - ${projectTitle}`,
     html,
     ...buildThreadHeaders(inReplyToMessageId),

@@ -7,6 +7,32 @@ const HIGH_RISK_MAX_REMINDERS = 5;
 const DEFAULT_REMINDER_INTERVAL_HOURS = 24;
 const HIGH_RISK_ESCALATE_AT_REMINDER = 2;
 
+function parseCcEmails(value: unknown): string[] {
+  if (!value) {
+    return [];
+  }
+  try {
+    const parsed = Array.isArray(value) ? value : JSON.parse(String(value));
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+
+    const seen = new Set<string>();
+    const emails: string[] = [];
+    for (const entry of parsed) {
+      const email = String(entry || '').trim().toLowerCase();
+      if (!email || seen.has(email)) {
+        continue;
+      }
+      seen.add(email);
+      emails.push(email);
+    }
+    return emails;
+  } catch {
+    return [];
+  }
+}
+
 export async function runReminderJob(): Promise<void> {
   try {
     // Load pending approvals and decide cadence by risk level.
@@ -15,7 +41,7 @@ export async function runReminderJob(): Promise<void> {
             a.message_id as approval_message_id,
               s.sent_date as approval_request_sent_at,
               u.name as approver_name, u.email as approver_email,
-              sd.project_title, sd.risk_level,
+              sd.project_title, sd.risk_level, sd.cc_emails,
               cu.name as creator_name, cu.email as creator_email
        FROM approvals a
        JOIN users u ON a.approver_id = u.id
@@ -66,6 +92,7 @@ export async function runReminderJob(): Promise<void> {
 
         dueCount += 1;
         const newReminderCount = reminderCount + 1;
+        const ccEmails = parseCcEmails(approval.cc_emails);
 
         await sendReminderEmail(
           approval.approver_email as string,
@@ -74,7 +101,8 @@ export async function runReminderJob(): Promise<void> {
           approval.signoff_document_id as string,
           newReminderCount,
           riskLevel,
-          String(approval.approval_message_id || '')
+          String(approval.approval_message_id || ''),
+          ccEmails
         );
 
         if (isHighRisk && newReminderCount === HIGH_RISK_ESCALATE_AT_REMINDER) {
@@ -86,7 +114,8 @@ export async function runReminderJob(): Promise<void> {
             approval.project_title as string,
             approval.signoff_document_id as string,
             newReminderCount,
-            String(approval.approval_message_id || '')
+            String(approval.approval_message_id || ''),
+            ccEmails
           );
 
           logAuditEvent({
