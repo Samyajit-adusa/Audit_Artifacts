@@ -256,8 +256,6 @@ export async function sendApprovalRequest(
   ccEmails?: string[]
 ): Promise<EmailResult> {
   const approvalLink = `${process.env.APP_URL || 'http://localhost:3000'}/approvals/${signoffId}`;
-  const normalizedApprovers = approverEmails.map((email) => (email || '').trim().toLowerCase());
-  const shouldCcCreator = !!creatorEmail && !normalizedApprovers.includes(creatorEmail.trim().toLowerCase());
 
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -278,7 +276,7 @@ export async function sendApprovalRequest(
   const riskPrefix = riskLevel && riskLevel !== 'low' ? `[${riskLevel.toUpperCase()} RISK] ` : '';
   const result = await sendEmail({
     to: approverEmails,
-    cc: [...(ccEmails || []), ...(shouldCcCreator ? [creatorEmail as string] : [])],
+    cc: ccEmails,
     subject: `${riskPrefix}[Action Required] QA Sign-Off Approval - ${projectTitle}`,
     html,
     attachments: [{ filename: `SignOff_${projectTitle}.docx`, path: documentPath }],

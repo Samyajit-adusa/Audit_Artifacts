@@ -647,7 +647,7 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
       }
 
       // Always persist submission rows first so UI tracking does not depend on SMTP success.
-      const submissionByEmail = new Map<string, string>();
+      const submissionIds: string[] = [];
       for (const approver of approverData) {
         const submissionId = generateId();
         await query(
@@ -667,7 +667,7 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
             'pending'
           ]
         );
-        submissionByEmail.set(approver.email.trim().toLowerCase(), submissionId);
+        submissionIds.push(submissionId);
       }
 
       // Fetch rejection details if this is a resubmission
@@ -708,17 +708,20 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
         }
       }
 
-      // Send emails asynchronously so generation is not blocked by SMTP retry latency.
-      for (const approver of approverData) {
+      // Send exactly one chain email per sign-off:
+      // first approver in To, remaining approvers in CC, then custom CC list.
+      if (approverData.length > 0) {
+        const primaryApprover = approverData[0];
+        const secondaryApproverEmails = approverData.slice(1).map((a) => a.email);
+
         void (async () => {
           try {
             let emailResult;
-            
-            // Use resubmission email if this is a resubmission with rejection details
+
             if (resubmissionFromSignoffId && rejectionDetails) {
               emailResult = await sendResubmissionEmail(
-                approver.email,
-                approver.name,
+                primaryApprover.email,
+                primaryApprover.name,
                 creatorName,
                 formData.projectTitle,
                 signoffDoc.id as string,
@@ -728,13 +731,12 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
                 documentPath,
                 threadMessageId || undefined,
                 creatorSignature,
-                resolvedCcEmails
+                [...secondaryApproverEmails, ...resolvedCcEmails]
               );
             } else {
-              // Regular approval request
               emailResult = await sendApprovalRequest(
-                [approver.email],
-                [approver.name],
+                [primaryApprover.email],
+                [primaryApprover.name],
                 formData.projectTitle,
                 documentPath,
                 signoffDoc.id as string,
@@ -742,11 +744,11 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
                 risk.level,
                 threadMessageId || undefined,
                 creatorSignature,
-                resolvedCcEmails
+                [...secondaryApproverEmails, ...resolvedCcEmails]
               );
             }
 
-            console.log('[SignOff] Email sent to approver:', approver.email, 'messageId:', emailResult.messageId);
+            console.log('[SignOff] Approval chain email sent. to:', primaryApprover.email, 'ccApprovers:', secondaryApproverEmails.join(', '), 'ccCustom:', resolvedCcEmails.join(', '), 'messageId:', emailResult.messageId);
 
             logAuditEvent({
               eventType: resubmissionFromSignoffId ? 'signoff.resubmission-sent' : 'signoff.approval-request-sent',
@@ -754,29 +756,30 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
               entityId: String(signoffDoc.id),
               actorId: userId,
               metadata: {
-                approverEmail: approver.email,
+                toApproverEmail: primaryApprover.email,
+                ccApproverEmails: secondaryApproverEmails,
+                ccEmails: resolvedCcEmails,
                 messageId: emailResult.messageId,
                 riskLevel: risk.level,
                 isResubmission: !!resubmissionFromSignoffId,
               },
             });
 
-            const submissionId = submissionByEmail.get(approver.email.trim().toLowerCase()) || '';
-            if (submissionId) {
+            for (const submissionId of submissionIds) {
               await query(
                 `UPDATE submissions SET message_id = ?, sent_date = CURRENT_TIMESTAMP WHERE id = ?`,
                 [emailResult.messageId, submissionId]
               );
             }
 
-            // Update approval record with message ID for threading
             await query(
-              `UPDATE approvals SET message_id = ?, in_reply_to_message_id = ?
-               WHERE signoff_document_id = ? AND approver_id = ?`,
-              [emailResult.messageId, threadMessageId || null, signoffDoc.id, approver.id]
+              `UPDATE approvals
+               SET message_id = ?, in_reply_to_message_id = ?
+               WHERE signoff_document_id = ?`,
+              [emailResult.messageId, threadMessageId || null, signoffDoc.id]
             );
           } catch (emailErr) {
-            console.warn('[SignOff] Email sending failed for approver (non-fatal):', approver.email, (emailErr as Error).message);
+            console.warn('[SignOff] Approval chain email send failed (non-fatal):', (emailErr as Error).message);
 
             logAuditEvent({
               eventType: 'signoff.approval-request-email-failed',
@@ -784,7 +787,9 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
               entityId: String(signoffDoc.id),
               actorId: userId,
               metadata: {
-                approverEmail: approver.email,
+                toApproverEmail: primaryApprover.email,
+                ccApproverEmails: secondaryApproverEmails,
+                ccEmails: resolvedCcEmails,
                 error: (emailErr as Error).message,
                 riskLevel: risk.level,
               },
