@@ -364,8 +364,8 @@ export async function sendRejectionNotification(
 }
 
 export async function sendResubmissionEmail(
-  approverEmail: string,
-  approverName: string,
+  approverEmails: string[],
+  approverNames: string[],
   creatorName: string,
   projectTitle: string,
   signoffId: string,
@@ -379,6 +379,9 @@ export async function sendResubmissionEmail(
 ): Promise<EmailResult> {
   const appUrl = process.env.APP_URL || 'http://localhost:3000';
   const approvalLink = `${appUrl}/approvals/${signoffId}`;
+  const greeting = approverNames.length === 1
+    ? `Hello ${escapeHtml(approverNames[0])},`
+    : 'Hello Team,';
 
   const checklistHtml = checklistItems.length > 0
     ? `
@@ -393,7 +396,7 @@ export async function sendResubmissionEmail(
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
       <h2 style="color: #2563eb;">🔄 Sign-Off Document Resubmitted</h2>
       
-      <p>Hello ${approverName},</p>
+      <p>${greeting}</p>
       
       <p><strong>${creatorName}</strong> has resubmitted the sign-off document for <strong>${projectTitle}</strong> after addressing your feedback.</p>
       
@@ -424,7 +427,7 @@ export async function sendResubmissionEmail(
   `;
 
   return sendEmail({
-    to: [approverEmail],
+    to: approverEmails,
     cc: ccEmails,
     subject: `[Resubmitted] QA Sign-Off: ${projectTitle}`,
     html,

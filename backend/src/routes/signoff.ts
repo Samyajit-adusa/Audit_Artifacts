@@ -711,8 +711,10 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
       // Send exactly one chain email per sign-off:
       // first approver in To, remaining approvers in CC, then custom CC list.
       if (approverData.length > 0) {
-        const primaryApprover = approverData[0];
-        const secondaryApproverEmails = approverData.slice(1).map((a) => a.email);
+        const toApproverEmails = approverData.map((a) => a.email);
+        const toApproverNames = approverData.map((a) => a.name);
+        const creatorCc = creatorEmail ? [creatorEmail] : [];
+        const chainCcEmails = [...creatorCc, ...resolvedCcEmails];
 
         void (async () => {
           try {
@@ -720,8 +722,8 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
 
             if (resubmissionFromSignoffId && rejectionDetails) {
               emailResult = await sendResubmissionEmail(
-                primaryApprover.email,
-                primaryApprover.name,
+                toApproverEmails,
+                toApproverNames,
                 creatorName,
                 formData.projectTitle,
                 signoffDoc.id as string,
@@ -731,12 +733,12 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
                 documentPath,
                 threadMessageId || undefined,
                 creatorSignature,
-                [...secondaryApproverEmails, ...resolvedCcEmails]
+                chainCcEmails
               );
             } else {
               emailResult = await sendApprovalRequest(
-                [primaryApprover.email],
-                [primaryApprover.name],
+                toApproverEmails,
+                toApproverNames,
                 formData.projectTitle,
                 documentPath,
                 signoffDoc.id as string,
@@ -744,11 +746,11 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
                 risk.level,
                 threadMessageId || undefined,
                 creatorSignature,
-                [...secondaryApproverEmails, ...resolvedCcEmails]
+                chainCcEmails
               );
             }
 
-            console.log('[SignOff] Approval chain email sent. to:', primaryApprover.email, 'ccApprovers:', secondaryApproverEmails.join(', '), 'ccCustom:', resolvedCcEmails.join(', '), 'messageId:', emailResult.messageId);
+            console.log('[SignOff] Approval chain email sent. toApprovers:', toApproverEmails.join(', '), 'ccChain:', chainCcEmails.join(', '), 'messageId:', emailResult.messageId);
 
             logAuditEvent({
               eventType: resubmissionFromSignoffId ? 'signoff.resubmission-sent' : 'signoff.approval-request-sent',
@@ -756,9 +758,8 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
               entityId: String(signoffDoc.id),
               actorId: userId,
               metadata: {
-                toApproverEmail: primaryApprover.email,
-                ccApproverEmails: secondaryApproverEmails,
-                ccEmails: resolvedCcEmails,
+                toApproverEmails,
+                ccEmails: chainCcEmails,
                 messageId: emailResult.messageId,
                 riskLevel: risk.level,
                 isResubmission: !!resubmissionFromSignoffId,
@@ -787,9 +788,8 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
               entityId: String(signoffDoc.id),
               actorId: userId,
               metadata: {
-                toApproverEmail: primaryApprover.email,
-                ccApproverEmails: secondaryApproverEmails,
-                ccEmails: resolvedCcEmails,
+                toApproverEmails,
+                ccEmails: chainCcEmails,
                 error: (emailErr as Error).message,
                 riskLevel: risk.level,
               },
