@@ -7,6 +7,33 @@ import { logAuditEvent } from '../services/auditService';
 
 export const approvalsRouter = Router();
 
+function parseCcEmails(value: unknown): string[] {
+  if (!value) {
+    return [];
+  }
+
+  try {
+    const parsed = Array.isArray(value) ? value : JSON.parse(String(value));
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+
+    const seen = new Set<string>();
+    const emails: string[] = [];
+    for (const entry of parsed) {
+      const email = String(entry || '').trim().toLowerCase();
+      if (!email || seen.has(email)) {
+        continue;
+      }
+      seen.add(email);
+      emails.push(email);
+    }
+    return emails;
+  } catch {
+    return [];
+  }
+}
+
 type KpiApprovalRow = {
   id: string;
   status: string;
@@ -537,7 +564,7 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
     let approverSignature = '';
     try {
       const docResult = await query(
-        `SELECT sd.project_title, sd.created_by, u.name as creator_name, u.email as creator_email
+        `SELECT sd.project_title, sd.created_by, sd.cc_emails, u.name as creator_name, u.email as creator_email
          FROM signoff_documents sd JOIN users u ON sd.created_by = u.id
          WHERE sd.id = ?`,
         [approval.signoff_document_id]
@@ -545,6 +572,7 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
       
       if (docResult.rows.length > 0) {
         const doc = docResult.rows[0] as Record<string, string>;
+        const ccEmails = parseCcEmails((doc as Record<string, unknown>).cc_emails);
         const approverResult = await query('SELECT name, email_signature FROM users WHERE id = ?', [approval.approver_id]);
         approverName = (approverResult.rows[0] as Record<string, string>)?.name || 'Approver';
         approverSignature = (approverResult.rows[0] as Record<string, string>)?.email_signature || '';
@@ -576,7 +604,8 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
             approverName,
             doc.project_title,
             originalMessageId,
-            approverSignature
+            approverSignature,
+            ccEmails
           );
           console.log('[Approvals] Approval notification sent to creator:', doc.creator_email, 'messageId:', emailResult.messageId, 'threadedTo:', originalMessageId || '(new thread)');
         } catch (emailErr) {
@@ -725,7 +754,7 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
     // Notify creator about rejection (non-fatal if email fails)
     try {
       const docResult = await query(
-        `SELECT sd.project_title, sd.created_by, u.name as creator_name, u.email as creator_email
+        `SELECT sd.project_title, sd.created_by, sd.cc_emails, u.name as creator_name, u.email as creator_email
          FROM signoff_documents sd LEFT JOIN users u ON sd.created_by = u.id
          WHERE sd.id = ?`,
         [approval.signoff_document_id]
@@ -733,6 +762,7 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
 
       if (docResult.rows.length > 0) {
         const doc = docResult.rows[0] as Record<string, string>;
+        const ccEmails = parseCcEmails((doc as Record<string, unknown>).cc_emails);
         let originalMessageId = (approval.message_id as string) || '';
 
         if (!originalMessageId) {
@@ -769,7 +799,8 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
             comments,
             originalMessageId,
             checklist.map((item) => item.text),
-            approverSignature
+            approverSignature,
+            ccEmails
           );
           console.log('[Approvals] Rejection notification sent to creator:', doc.creator_email, 'messageId:', emailResult.messageId, 'threadedTo:', originalMessageId || '(new thread)');
             logAuditEvent({

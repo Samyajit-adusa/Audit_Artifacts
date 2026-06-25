@@ -67,6 +67,19 @@ export async function initializeDatabase(): Promise<void> {
       console.log('[DB] Added users.email_signature column');
     }
 
+    const [signoffCcColumnRows] = await connection.query(
+      `SELECT COUNT(*) as count
+       FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE()
+         AND TABLE_NAME = 'signoff_documents'
+         AND COLUMN_NAME = 'cc_emails'`
+    );
+    const signoffCcColumnCount = Number((signoffCcColumnRows as Array<Record<string, unknown>>)[0]?.count || 0);
+    if (signoffCcColumnCount === 0) {
+      await connection.query('ALTER TABLE signoff_documents ADD COLUMN cc_emails TEXT NULL AFTER risk_level');
+      console.log('[DB] Added signoff_documents.cc_emails column');
+    }
+
     // Seed a default user if none exists
     const [rows] = await connection.query('SELECT COUNT(*) as count FROM users');
     const rowArray = rows as Array<Record<string, unknown>>;

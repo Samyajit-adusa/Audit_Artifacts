@@ -55,6 +55,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 }
 
 export default function SignOffWizard() {
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/i
   const { projectId } = useParams()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -76,6 +77,8 @@ export default function SignOffWizard() {
   const [highlightedQuestionId, setHighlightedQuestionId] = useState<string>('')
   const [currentUserId, setCurrentUserId] = useState<string>('')
   const [resubmissionContextLoaded, setResubmissionContextLoaded] = useState(false)
+  const [ccEmailsInput, setCcEmailsInput] = useState('')
+  const [ccEmailsError, setCcEmailsError] = useState('')
   const [documentOwnerMode, setDocumentOwnerMode] = useState<'same-as-po' | 'na' | null>(null)
   const [projectIds, setProjectIds] = useState<Array<{ id: string; prj_id: string; label: string }>>([])
   const [selectedProjectId, setSelectedProjectId] = useState<string>('')
@@ -391,6 +394,27 @@ export default function SignOffWizard() {
   async function handleGenerate() {
     setGenerating(true)
     try {
+      const parsedCcEmails = ccEmailsInput
+        .split(/[\n,;]+/)
+        .map((entry) => entry.trim().toLowerCase())
+        .filter(Boolean)
+      const uniqueCcEmails = Array.from(new Set(parsedCcEmails))
+      const invalidCc = uniqueCcEmails.filter((email) => !emailRegex.test(email))
+
+      if (invalidCc.length > 0) {
+        setCcEmailsError(`Invalid CC email(s): ${invalidCc.slice(0, 5).join(', ')}`)
+        setGenerating(false)
+        return
+      }
+
+      if (uniqueCcEmails.length > 25) {
+        setCcEmailsError('Too many CC email addresses. Maximum allowed is 25.')
+        setGenerating(false)
+        return
+      }
+
+      setCcEmailsError('')
+
       const formData = buildFormDataFromCurrentInputs()
       console.log('[SignOff] Generating with formData:', formData)
 
@@ -402,6 +426,7 @@ export default function SignOffWizard() {
         formData,
         approverIds: selectedApprovers,
         resubmissionFromSignoffId: resubmitFrom || undefined,
+        ccEmails: uniqueCcEmails,
       })
 
       setStep('complete')
@@ -951,6 +976,29 @@ export default function SignOffWizard() {
                   </span>
                 ))}
               </div>
+            </section>
+
+            <section className="p-4 bg-slate-50 rounded-xl border border-slate-200 mb-6">
+              <h3 className="font-semibold text-slate-700 mb-2">CC Recipients For This Sign-Off Mail Chain</h3>
+              <p className="text-sm text-slate-600 mb-3">
+                These addresses will be CC'd consistently for this specific sign-off thread (requests, reminders, escalations, approvals, rejections, and resubmissions).
+              </p>
+              <textarea
+                value={ccEmailsInput}
+                onChange={(e) => {
+                  setCcEmailsInput(e.target.value)
+                  if (ccEmailsError) {
+                    setCcEmailsError('')
+                  }
+                }}
+                rows={3}
+                placeholder="stakeholder1@adusa.com, stakeholder2@adusa.com"
+                className={`w-full px-4 py-2.5 border rounded-xl focus:ring-2 focus:ring-cyan-700/30 focus:border-cyan-700/50 ${
+                  ccEmailsError ? 'border-red-300 bg-red-50/40' : 'border-slate-300'
+                }`}
+              />
+              <p className="mt-2 text-xs text-slate-500">Separate with commas, semicolons, or new lines. Maximum 25 emails.</p>
+              {ccEmailsError && <p className="mt-2 text-sm text-red-600">{ccEmailsError}</p>}
             </section>
 
             <div className="flex justify-between">
