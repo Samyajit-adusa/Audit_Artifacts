@@ -54,6 +54,81 @@ type DelayRiskResponse = {
   predictions: DelayPrediction[]
 }
 
+function safeNumber(value: unknown, fallback = 0): number {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : fallback
+}
+
+function normalizeSummary(payload: unknown): KpiSummary {
+  const raw = (payload || {}) as Record<string, any>
+  return {
+    windowDays: safeNumber(raw.windowDays, 30),
+    totals: {
+      approvals: safeNumber(raw.totals?.approvals, 0),
+      signoffs: safeNumber(raw.totals?.signoffs, 0),
+    },
+    approvalStatus: {
+      approved: safeNumber(raw.approvalStatus?.approved, 0),
+      rejected: safeNumber(raw.approvalStatus?.rejected, 0),
+      pending: safeNumber(raw.approvalStatus?.pending, 0),
+      approvalRate: safeNumber(raw.approvalStatus?.approvalRate, 0),
+      rejectionRate: safeNumber(raw.approvalStatus?.rejectionRate, 0),
+    },
+    signoffStatus: {
+      approved: safeNumber(raw.signoffStatus?.approved, 0),
+      rejected: safeNumber(raw.signoffStatus?.rejected, 0),
+      pendingApproval: safeNumber(raw.signoffStatus?.pendingApproval, 0),
+      completionRate: safeNumber(raw.signoffStatus?.completionRate, 0),
+    },
+    cycleTimesHours: {
+      approvalLeadTimeAvg:
+        raw.cycleTimesHours?.approvalLeadTimeAvg === null
+          ? null
+          : safeNumber(raw.cycleTimesHours?.approvalLeadTimeAvg, 0),
+      signoffCycleTimeAvg:
+        raw.cycleTimesHours?.signoffCycleTimeAvg === null
+          ? null
+          : safeNumber(raw.cycleTimesHours?.signoffCycleTimeAvg, 0),
+      pendingApprovalAgeAvg:
+        raw.cycleTimesHours?.pendingApprovalAgeAvg === null
+          ? null
+          : safeNumber(raw.cycleTimesHours?.pendingApprovalAgeAvg, 0),
+    },
+  }
+}
+
+function normalizeDelayRisk(payload: unknown): DelayRiskResponse {
+  const raw = (payload || {}) as Record<string, any>
+  const predictionsSource = Array.isArray(raw.predictions) ? raw.predictions : []
+  const predictions = predictionsSource.map((item: Record<string, any>) => ({
+    signoffId: String(item?.signoffId || ''),
+    projectId: String(item?.projectId || ''),
+    projectTitle: String(item?.projectTitle || ''),
+    riskLevel: String(item?.riskLevel || 'low'),
+    pendingApprovals: safeNumber(item?.pendingApprovals, 0),
+    maxPendingAgeHours: safeNumber(item?.maxPendingAgeHours, 0),
+    avgPendingAgeHours: safeNumber(item?.avgPendingAgeHours, 0),
+    reminderCount: safeNumber(item?.reminderCount, 0),
+    rejectedCount: safeNumber(item?.rejectedCount, 0),
+    score: safeNumber(item?.score, 0),
+    predictedDelayRisk: (['low', 'medium', 'high'].includes(String(item?.predictedDelayRisk || ''))
+      ? String(item.predictedDelayRisk)
+      : 'low') as 'low' | 'medium' | 'high',
+    factors: Array.isArray(item?.factors) ? item.factors.map((f: unknown) => String(f)) : [],
+  }))
+
+  return {
+    windowDays: safeNumber(raw.windowDays, 30),
+    summary: {
+      totalMonitored: safeNumber(raw.summary?.totalMonitored, predictions.length),
+      high: safeNumber(raw.summary?.high, 0),
+      medium: safeNumber(raw.summary?.medium, 0),
+      low: safeNumber(raw.summary?.low, 0),
+    },
+    predictions,
+  }
+}
+
 const riskTone: Record<string, string> = {
   low: 'bg-emerald-50 text-emerald-700',
   medium: 'bg-amber-50 text-amber-700',
@@ -85,14 +160,14 @@ export default function ExecutiveDashboard() {
       const riskOk = riskRes.status === 'fulfilled'
 
       if (summaryOk) {
-        setSummary(summaryRes.value.data)
+        setSummary(normalizeSummary(summaryRes.value.data))
       } else {
         setSummary(null)
         console.error('Failed to fetch executive summary:', summaryRes.reason)
       }
 
       if (riskOk) {
-        setDelayRisk(riskRes.value.data)
+        setDelayRisk(normalizeDelayRisk(riskRes.value.data))
       } else {
         setDelayRisk(null)
         console.error('Failed to fetch predictive delay risk:', riskRes.reason)
@@ -122,7 +197,7 @@ export default function ExecutiveDashboard() {
   }, [days])
 
   const topPredictions = useMemo(() => {
-    return (delayRisk?.predictions || []).slice(0, 8)
+    return (Array.isArray(delayRisk?.predictions) ? delayRisk.predictions : []).slice(0, 8)
   }, [delayRisk])
 
   return (
@@ -236,7 +311,7 @@ export default function ExecutiveDashboard() {
                         </td>
                         <td className="px-5 py-3 font-semibold text-gray-800">{item.score}</td>
                         <td className="px-5 py-3 text-gray-700">{item.pendingApprovals}</td>
-                        <td className="px-5 py-3 text-gray-700">{item.maxPendingAgeHours.toFixed(1)}h</td>
+                        <td className="px-5 py-3 text-gray-700">{formatHours(item.maxPendingAgeHours)}</td>
                       </tr>
                     ))}
                     {topPredictions.length === 0 && (

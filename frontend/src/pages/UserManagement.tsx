@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react'
 import axios from 'axios'
-import { ShieldCheck, UserPlus, Users, RefreshCw } from 'lucide-react'
+import { ShieldCheck, UserPlus, Users, RefreshCw, UserCheck, LogOut } from 'lucide-react'
 
 type Role = 'qa_engineer' | 'approver' | 'admin'
 
@@ -22,6 +22,8 @@ const roleOptions: Array<{ value: Role; label: string }> = [
 
 export default function UserManagement() {
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null)
+  const [switchedUser, setSwitchedUser] = useState<AppUser | null>(null)
+  const [switchedUserId, setSwitchedUserId] = useState<string>('')
   const [authorized, setAuthorized] = useState<boolean | null>(null)
   const [users, setUsers] = useState<AppUser[]>([])
   const [loading, setLoading] = useState<boolean>(true)
@@ -48,6 +50,23 @@ export default function UserManagement() {
       const user = me.data as AppUser
       setCurrentUser(user)
 
+      // Check if there's a switched user in localStorage
+      const switchedId = localStorage.getItem('switchedUserId') || ''
+      setSwitchedUserId(switchedId)
+      if (switchedId) {
+        try {
+          const switchedUserData = await axios.get(`/api/users/${switchedId}/details`)
+          setSwitchedUser(switchedUserData.data as AppUser)
+        } catch (err) {
+          console.error('Failed to load switched user:', err)
+          localStorage.removeItem('switchedUserId')
+          setSwitchedUserId('')
+          setSwitchedUser(null)
+        }
+      } else {
+        setSwitchedUser(null)
+      }
+
       if (user.role !== 'admin' && user.role !== 'approver') {
         setAuthorized(false)
         setLoading(false)
@@ -69,6 +88,45 @@ export default function UserManagement() {
     const response = await axios.get(`/api/users?userId=${encodeURIComponent(requesterId)}`)
     const userRows = Array.isArray(response.data) ? (response.data as AppUser[]) : []
     setUsers(userRows)
+  }
+
+  async function handleSwitchUser(targetUserId: string): Promise<void> {
+    try {
+      setError('')
+      setSuccess('')
+
+      if (targetUserId === '__default__') {
+        localStorage.removeItem('switchedUserId')
+        setSwitchedUserId('')
+        setSwitchedUser(null)
+        setSuccess('Switched back to default account context.')
+        window.location.reload()
+        return
+      }
+
+      const targetUser = users.find(u => u.id === targetUserId)
+      if (!targetUser) {
+        setError('User not found')
+        return
+      }
+
+      localStorage.setItem('switchedUserId', targetUserId)
+      setSwitchedUserId(targetUserId)
+      setSwitchedUser(targetUser)
+      setSuccess(`Now viewing as ${targetUser.name} (${targetUser.role}).`)
+      window.location.reload()
+    } catch (err) {
+      console.error('Failed to switch user:', err)
+      setError('Failed to switch user account.')
+    }
+  }
+
+  function handleSwitchBack(): void {
+    localStorage.removeItem('switchedUserId')
+    setSwitchedUserId('')
+    setSwitchedUser(null)
+    setSuccess('Switched back to default account context.')
+    window.location.reload()
   }
 
   async function handleCreateOrPromote(event: FormEvent): Promise<void> {
@@ -135,14 +193,78 @@ export default function UserManagement() {
         <p className="text-slate-500">
           Only approvers and admins can manage user access.
         </p>
+        {switchedUserId && (
+          <button
+            onClick={handleSwitchBack}
+            className="mt-6 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-600 text-white hover:bg-amber-700"
+          >
+            <LogOut className="w-4 h-4" /> Switch Back To Default Context
+          </button>
+        )}
       </div>
     )
   }
 
   const canAssignAdmin = currentUser?.role === 'admin'
-
   return (
     <div className="space-y-6">
+      {/* User Switcher Section */}
+      {switchedUser && (
+        <section className="glass-card rounded-3xl p-6 lg:p-8 border-l-4 border-amber-400 bg-amber-50">
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="flex items-center gap-2 mb-2">
+                <UserCheck className="w-5 h-5 text-amber-600" />
+                <p className="text-sm font-medium text-amber-700 uppercase tracking-wide">Viewing As</p>
+              </div>
+              <h3 className="text-lg font-bold text-slate-900">{switchedUser.name}</h3>
+              <p className="text-sm text-slate-600 mt-1">
+                Role: <span className="font-semibold">{switchedUser.role}</span>
+                {switchedUser.department && ` • Department: ${switchedUser.department}`}
+              </p>
+            </div>
+            <button
+              onClick={handleSwitchBack}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-600 text-white hover:bg-amber-700 font-medium"
+            >
+              <LogOut className="w-4 h-4" /> Switch Back
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* User Switcher Selector */}
+      <section className="glass-card rounded-3xl p-6 lg:p-8">
+        <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-2">
+              <div className="flex items-center gap-2 mb-1">
+                <UserCheck className="w-4 h-4 text-cyan-600" />
+                Switch User Account (for testing)
+              </div>
+            </label>
+            <p className="text-sm text-slate-500">
+              Temporarily view the system as another user to test their permissions and roles.
+            </p>
+          </div>
+          <select
+            value={switchedUserId || '__default__'}
+            onChange={(e) => handleSwitchUser(e.target.value)}
+            className="px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-cyan-600 focus:border-cyan-600 bg-white min-w-xs"
+          >
+            <option value="__default__">Default account context</option>
+            <optgroup label="Switch to another user:">
+              {users.map((user) => (
+                  <option key={user.id} value={user.id}>
+                    {user.name} — {user.role} {user.department ? `(${user.department})` : ''}
+                  </option>
+                ))}
+            </optgroup>
+          </select>
+        </div>
+      </section>
+
+      {/* Create/Promote Users Section */}
       <section className="glass-card rounded-3xl p-6 lg:p-8">
         <div className="flex items-center justify-between mb-6">
           <div>

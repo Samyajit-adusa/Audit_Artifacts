@@ -68,9 +68,10 @@ export default function ApprovalTracker() {
 
   async function fetchDocuments(userId: string, adminView: boolean) {
     try {
-      // Admins see all documents; approvers see only documents they are assigned to
+      // Approval Tracker should show only documents assigned to the current user,
+      // including admins when they act as approvers.
       const url = adminView
-        ? `/api/signoff?userId=${encodeURIComponent(userId)}`
+        ? `/api/signoff?userId=${encodeURIComponent(userId)}&approverId=${encodeURIComponent(userId)}`
         : `/api/signoff?userId=${encodeURIComponent(userId)}`
       const response = await axios.get(url)
       setDocuments(response.data)
@@ -166,7 +167,7 @@ export default function ApprovalTracker() {
           <div className="surface-card rounded-xl px-4 py-3">
             <p className="text-xs uppercase tracking-wide text-slate-500">Visible Records</p>
             <p className="text-2xl font-bold text-slate-900">{documents.length}</p>
-            <p className="text-xs text-slate-500">{isAdmin ? 'Admin scope' : 'Assigned approver scope'}</p>
+            <p className="text-xs text-slate-500">Assigned approver scope</p>
           </div>
         </div>
       </section>

@@ -5,6 +5,7 @@ import axios from 'axios'
 
 interface ApprovalDetail {
   id: string
+  approver_id: string
   approver_name: string
   approver_email: string
   position: string
@@ -28,16 +29,21 @@ interface SignOffDetail {
 export default function ApprovalPage() {
   const { signoffId } = useParams()
   const [signoff, setSignoff] = useState<SignOffDetail | null>(null)
+  const [currentUserId, setCurrentUserId] = useState<string>('')
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    fetchSignoff()
+    fetchSignoffAndUser()
   }, [signoffId])
 
-  async function fetchSignoff() {
+  async function fetchSignoffAndUser() {
     try {
-      const response = await axios.get(`/api/signoff/${signoffId}`)
-      setSignoff(response.data)
+      const [signoffRes, meRes] = await Promise.all([
+        axios.get(`/api/signoff/${signoffId}`),
+        axios.get('/api/users/me'),
+      ])
+      setSignoff(signoffRes.data)
+      setCurrentUserId(String(meRes.data?.id || ''))
     } catch (error) {
       console.error('Failed to fetch sign-off:', error)
     } finally {
@@ -48,7 +54,7 @@ export default function ApprovalPage() {
   async function handleApprove(approvalId: string) {
     try {
       await axios.post(`/api/approvals/${approvalId}/approve`, { comments: '' })
-      fetchSignoff()
+      fetchSignoffAndUser()
     } catch (error: unknown) {
       const message = (error as any)?.response?.data?.error || 'Failed to approve'
       alert(message)
@@ -61,7 +67,7 @@ export default function ApprovalPage() {
     if (!comments) return
     try {
       await axios.post(`/api/approvals/${approvalId}/reject`, { comments })
-      fetchSignoff()
+      fetchSignoffAndUser()
     } catch (error: unknown) {
       const message = (error as any)?.response?.data?.error || 'Failed to reject'
       alert(message)
@@ -143,20 +149,24 @@ export default function ApprovalPage() {
                   </span>
                 )}
                 {approval.status === 'pending' && signoff.status === 'pending_approval' && (
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleApprove(approval.id)}
-                      className="px-3 py-1.5 bg-green-600 text-white text-sm rounded-lg hover:bg-green-700"
-                    >
-                      Approve
-                    </button>
-                    <button
-                      onClick={() => handleReject(approval.id)}
-                      className="px-3 py-1.5 bg-red-600 text-white text-sm rounded-lg hover:bg-red-700"
-                    >
-                      Reject
-                    </button>
-                  </div>
+                  approval.approver_id === currentUserId ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => handleApprove(approval.id)}
+                        className="px-3 py-1.5 bg-green-600 text-white text-sm rounded-lg hover:bg-green-700"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        onClick={() => handleReject(approval.id)}
+                        className="px-3 py-1.5 bg-red-600 text-white text-sm rounded-lg hover:bg-red-700"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-sm text-gray-500 font-medium">Awaiting action from assigned approver</span>
+                  )
                 )}
                 {approval.status === 'pending' && signoff.status !== 'pending_approval' && (
                   <span className="text-sm text-gray-500 font-medium">Finalized by another approver</span>

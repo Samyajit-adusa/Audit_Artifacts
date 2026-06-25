@@ -40,13 +40,21 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
-// Current user endpoint (returns the first/default user with approver status)
-app.get('/api/users/me', async (_req, res) => {
+// Current user endpoint (supports switched user via x-user-id or userId query)
+app.get('/api/users/me', async (req, res) => {
   try {
-    const result = await query('SELECT * FROM users LIMIT 1');
+    const queryUserId = String(req.query.userId || '').trim();
+    const headerUserId = String(req.headers['x-user-id'] || '').trim();
+    const requestedUserId = queryUserId || headerUserId;
+
+    const result = requestedUserId
+      ? await query('SELECT * FROM users WHERE id = ? LIMIT 1', [requestedUserId])
+      : await query('SELECT * FROM users LIMIT 1');
+
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'No user found' });
+      return res.status(404).json({ error: requestedUserId ? 'Requested user not found' : 'No user found' });
     }
+
     const user = result.rows[0] as Record<string, unknown>;
     // Check if user has any approval records (makes them an approver)
     const approvalCheck = await query(

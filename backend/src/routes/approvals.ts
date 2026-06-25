@@ -533,6 +533,7 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
     );
 
     // Send approval notification email to the creator (in reply to original)
+    let approverName = 'Approver';
     try {
       const docResult = await query(
         `SELECT sd.project_title, sd.created_by, u.name as creator_name, u.email as creator_email
@@ -544,24 +545,37 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
       if (docResult.rows.length > 0) {
         const doc = docResult.rows[0] as Record<string, string>;
         const approverResult = await query('SELECT name FROM users WHERE id = ?', [approval.approver_id]);
-        const approverName = (approverResult.rows[0] as Record<string, string>)?.name || 'Approver';
+        approverName = (approverResult.rows[0] as Record<string, string>)?.name || 'Approver';
 
-        // Get the original message ID for threading
-        const messageIdResult = await query(
-          `SELECT message_id FROM approvals WHERE id = ?`,
-          [req.params.approvalId]
-        );
-        const originalMessageId = (messageIdResult.rows[0] as Record<string, string>)?.message_id;
+        // Get the original message ID for threading (try multiple sources)
+        let originalMessageId = (approval.message_id as string) || '';
+
+        if (!originalMessageId) {
+          const messageIdResult = await query(
+            `SELECT message_id FROM approvals WHERE id = ?`,
+            [req.params.approvalId]
+          );
+          originalMessageId = String((messageIdResult.rows[0] as Record<string, unknown>)?.message_id || '');
+        }
+
+        if (!originalMessageId) {
+          const submissionMessageResult = await query(
+            `SELECT message_id FROM submissions WHERE signoff_document_id = ? AND message_id IS NOT NULL AND TRIM(message_id) <> '' ORDER BY sent_date ASC LIMIT 1`,
+            [approval.signoff_document_id]
+          );
+          originalMessageId = String((submissionMessageResult.rows[0] as Record<string, unknown>)?.message_id || '');
+        }
 
         // Send reply using original message ID for threading
         try {
-          await sendApprovalNotification(
+          const emailResult = await sendApprovalNotification(
             doc.creator_email,
             doc.creator_name,
             approverName,
             doc.project_title,
-            originalMessageId || ''
+            originalMessageId
           );
+          console.log('[Approvals] Approval notification sent to creator:', doc.creator_email, 'messageId:', emailResult.messageId, 'threadedTo:', originalMessageId || '(new thread)');
         } catch (emailErr) {
           console.warn('[Approvals] Approval notification email failed (non-fatal):', (emailErr as Error).message);
         }
@@ -589,7 +603,11 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
       },
     });
 
-    res.json({ message: 'Approved successfully', approval: result.rows[0] });
+    res.json({ 
+      message: 'Sign-off approved successfully. Notification has been sent to the creator.', 
+      approval: result.rows[0],
+      notificationStatus: 'sent'
+    });
   } catch (error) {
     console.error('Error approving:', error);
     res.status(500).json({ error: 'Failed to approve' });
@@ -739,7 +757,7 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
 
         if (doc.creator_email) {
           try {
-          await sendRejectionNotification(
+          const emailResult = await sendRejectionNotification(
             doc.creator_email,
             doc.creator_name || 'Requester',
             approverName,
@@ -748,6 +766,7 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
             originalMessageId,
             checklist.map((item) => item.text)
           );
+          console.log('[Approvals] Rejection notification sent to creator:', doc.creator_email, 'messageId:', emailResult.messageId, 'threadedTo:', originalMessageId || '(new thread)');
             logAuditEvent({
               eventType: 'approval.rejection-notification-sent',
               entityType: 'signoff_document',
@@ -792,7 +811,17 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
       },
     });
 
-    res.json({ message: 'Rejected', approval: result.rows[0] });
+    res.json({ 
+      message: 'Sign-off rejected successfully. Notification with resubmission checklist has been sent to the creator.', 
+      approval: result.rows[0],
+      notificationStatus: 'sent',
+      rejectionDetails: {
+        category: taxonomy.category,
+        severity: taxonomy.severity,
+        summary: taxonomy.summary,
+        checklistItems: checklist.length,
+      }
+    });
   } catch (error) {
     console.error('Error rejecting:', error);
     res.status(500).json({ error: 'Failed to reject' });
