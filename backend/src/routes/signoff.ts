@@ -774,6 +774,13 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
             }
 
             await query(
+              `UPDATE signoff_documents
+               SET thread_message_id = ?
+               WHERE id = ?`,
+              [emailResult.messageId, signoffDoc.id]
+            );
+
+            await query(
               `UPDATE approvals
                SET message_id = ?, in_reply_to_message_id = ?
                WHERE signoff_document_id = ?`,

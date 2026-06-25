@@ -80,6 +80,19 @@ export async function initializeDatabase(): Promise<void> {
       console.log('[DB] Added signoff_documents.cc_emails column');
     }
 
+    const [threadMessageColumnRows] = await connection.query(
+      `SELECT COUNT(*) as count
+       FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE()
+         AND TABLE_NAME = 'signoff_documents'
+         AND COLUMN_NAME = 'thread_message_id'`
+    );
+    const threadMessageColumnCount = Number((threadMessageColumnRows as Array<Record<string, unknown>>)[0]?.count || 0);
+    if (threadMessageColumnCount === 0) {
+      await connection.query('ALTER TABLE signoff_documents ADD COLUMN thread_message_id VARCHAR(500) NULL AFTER cc_emails');
+      console.log('[DB] Added signoff_documents.thread_message_id column');
+    }
+
     // Seed a default user if none exists
     const [rows] = await connection.query('SELECT COUNT(*) as count FROM users');
     const rowArray = rows as Array<Record<string, unknown>>;
