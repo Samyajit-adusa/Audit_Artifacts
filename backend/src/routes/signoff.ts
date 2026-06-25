@@ -275,11 +275,14 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
       );
     }
 
-    const creatorResult = await query('SELECT email FROM users WHERE id = ?', [userId]);
+    const creatorResult = await query('SELECT name, email, email_signature FROM users WHERE id = ?', [userId]);
     if (creatorResult.rows.length === 0) {
       return res.status(500).json({ error: 'Failed to retrieve creator email' });
     }
-    const creatorEmail = (creatorResult.rows[0] as { email?: string } | undefined)?.email;
+    const creator = creatorResult.rows[0] as { name?: string; email?: string; email_signature?: string } | undefined;
+    const creatorEmail = creator?.email;
+    const creatorName = creator?.name || 'QA Team';
+    const creatorSignature = creator?.email_signature || '';
 
 
     const projectDefaultsResult = await query('SELECT default_approvers FROM projects WHERE id = ?', [projectId]);
@@ -578,8 +581,8 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
         await query(
           `INSERT INTO submissions (
             id, signoff_document_id, user_id, sent_to_email, sent_to_name,
-            document_path, message_id, status
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            document_path, sent_date, message_id, status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             submissionId,
             signoffDoc.id,
@@ -587,6 +590,7 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
             approver.email,
             approver.name,
             documentPath,
+            null,
             '',
             'pending'
           ]
@@ -643,13 +647,15 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
               emailResult = await sendResubmissionEmail(
                 approver.email,
                 approver.name,
-                creatorEmail || 'QA Team',
+                creatorName,
                 formData.projectTitle,
                 signoffDoc.id as string,
                 rejectionDetails.comments,
                 formData.resubmissionNotes || 'Updates have been made to address the rejection feedback.',
                 rejectionDetails.checklist,
-                documentPath
+                documentPath,
+                threadMessageId || undefined,
+                creatorSignature
               );
             } else {
               // Regular approval request
@@ -661,7 +667,8 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
                 signoffDoc.id as string,
                 creatorEmail,
                 risk.level,
-                threadMessageId || undefined
+                threadMessageId || undefined,
+                creatorSignature
               );
             }
 
@@ -683,7 +690,7 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
             const submissionId = submissionByEmail.get(approver.email.trim().toLowerCase()) || '';
             if (submissionId) {
               await query(
-                `UPDATE submissions SET message_id = ? WHERE id = ?`,
+                `UPDATE submissions SET message_id = ?, sent_date = CURRENT_TIMESTAMP WHERE id = ?`,
                 [emailResult.messageId, submissionId]
               );
             }
@@ -1093,8 +1100,12 @@ signoffRouter.delete('/:id', async (req: Request, res: Response) => {
 // GET - List user's submissions (sent sign-offs with approval status)
 signoffRouter.get('/submissions/my/:userId', async (req: Request, res: Response) => {
   try {
-    const { userId } = req.params;
+    const { userId: urlUserId } = req.params;
     const { status } = req.query;
+
+    // Respect x-user-id header (switched user context) over URL parameter
+    const headerUserId = String(req.headers['x-user-id'] || '').trim();
+    const resolvedUserId = headerUserId || urlUserId;
 
     let sql = `
       SELECT 
@@ -1106,7 +1117,7 @@ signoffRouter.get('/submissions/my/:userId', async (req: Request, res: Response)
       JOIN projects p ON sd.project_id = p.id
       WHERE s.user_id = ?
     `;
-    const params: unknown[] = [userId];
+    const params: unknown[] = [resolvedUserId];
 
     sql += ' ORDER BY s.sent_date DESC';
 

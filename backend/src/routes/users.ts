@@ -20,6 +20,20 @@ function resolveRequesterId(req: Request): string {
   return queryUserId || headerUserId || bodyUserId;
 }
 
+async function resolveSelfUserId(req: Request): Promise<string> {
+  const requesterId = resolveRequesterId(req);
+  if (requesterId) {
+    return requesterId;
+  }
+
+  const fallbackResult = await query('SELECT id FROM users ORDER BY created_at ASC LIMIT 1');
+  if (fallbackResult.rows.length === 0) {
+    return '';
+  }
+
+  return String((fallbackResult.rows[0] as Record<string, unknown>).id || '').trim();
+}
+
 async function requireManager(req: Request, res: Response): Promise<{ id: string; role: string } | null> {
   const requesterId = resolveRequesterId(req);
   if (!requesterId) {
@@ -84,6 +98,72 @@ usersRouter.get('/approver-directory', async (_req: Request, res: Response) => {
   } catch (error) {
     console.error('Error fetching approver directory:', error);
     res.status(500).json({ error: 'Failed to fetch approver directory' });
+  }
+});
+
+// GET current user's email signature (supports switched user context)
+usersRouter.get('/me/signature', async (req: Request, res: Response) => {
+  try {
+    const requesterId = await resolveSelfUserId(req);
+    if (!requesterId) {
+      return res.status(404).json({ error: 'No user found' });
+    }
+
+    const result = await query(
+      `SELECT id, name, email, email_signature
+       FROM users
+       WHERE id = ?
+       LIMIT 1`,
+      [requesterId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const user = result.rows[0] as Record<string, unknown>;
+    return res.json({
+      userId: String(user.id || ''),
+      name: String(user.name || ''),
+      email: String(user.email || ''),
+      signature: String(user.email_signature || ''),
+    });
+  } catch (error) {
+    console.error('Error fetching user signature:', error);
+    return res.status(500).json({ error: 'Failed to fetch signature' });
+  }
+});
+
+// PUT current user's email signature (supports switched user context)
+usersRouter.put('/me/signature', async (req: Request, res: Response) => {
+  try {
+    const requesterId = await resolveSelfUserId(req);
+    if (!requesterId) {
+      return res.status(404).json({ error: 'No user found' });
+    }
+
+    const signatureRaw = String((req.body as { signature?: unknown } | undefined)?.signature || '');
+    const signature = signatureRaw.trim();
+
+    if (signature.length > 4000) {
+      return res.status(400).json({ error: 'Signature is too long (max 4000 characters)' });
+    }
+
+    const exists = await query('SELECT id FROM users WHERE id = ? LIMIT 1', [requesterId]);
+    if (exists.rows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    await query('UPDATE users SET email_signature = ? WHERE id = ?', [signature, requesterId]);
+
+    return res.json({
+      userId: requesterId,
+      signature,
+      message: 'Signature updated successfully',
+    });
+  } catch (error) {
+    console.error('Error updating user signature:', error);
+    return res.status(500).json({ error: 'Failed to update signature' });
   }
 });
 

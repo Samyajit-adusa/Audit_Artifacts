@@ -53,6 +53,20 @@ export async function initializeDatabase(): Promise<void> {
       }
     }
 
+    // Backward-compatible migration for existing databases.
+    const [signatureColumnRows] = await connection.query(
+      `SELECT COUNT(*) as count
+       FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE()
+         AND TABLE_NAME = 'users'
+         AND COLUMN_NAME = 'email_signature'`
+    );
+    const signatureColumnCount = Number((signatureColumnRows as Array<Record<string, unknown>>)[0]?.count || 0);
+    if (signatureColumnCount === 0) {
+      await connection.query('ALTER TABLE users ADD COLUMN email_signature TEXT NULL AFTER department');
+      console.log('[DB] Added users.email_signature column');
+    }
+
     // Seed a default user if none exists
     const [rows] = await connection.query('SELECT COUNT(*) as count FROM users');
     const rowArray = rows as Array<Record<string, unknown>>;

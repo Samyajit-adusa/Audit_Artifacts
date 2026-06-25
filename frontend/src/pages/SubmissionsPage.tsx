@@ -29,6 +29,13 @@ export default function SubmissionsPage() {
   const latestFetchRequestRef = useRef(0)
 
   useEffect(() => {
+    // Check for switched user first, then regular user
+    const switchedUserId = localStorage.getItem('switchedUserId') || ''
+    if (switchedUserId) {
+      setCurrentUserId(switchedUserId)
+      return
+    }
+
     const fromStorage = localStorage.getItem('userId') || ''
     if (fromStorage) {
       setCurrentUserId(fromStorage)
@@ -46,6 +53,24 @@ export default function SubmissionsPage() {
       .catch(() => {
         setError('Failed to resolve current user')
       })
+  }, [])
+
+  // Re-fetch when switched user context changes
+  useEffect(() => {
+    const handleStorageChange = () => {
+      const switchedUserId = localStorage.getItem('switchedUserId') || ''
+      if (switchedUserId) {
+        setCurrentUserId(switchedUserId)
+      } else {
+        const regularUserId = localStorage.getItem('userId') || ''
+        if (regularUserId) {
+          setCurrentUserId(regularUserId)
+        }
+      }
+    }
+
+    window.addEventListener('storage', handleStorageChange)
+    return () => window.removeEventListener('storage', handleStorageChange)
   }, [])
 
   useEffect(() => {

@@ -534,6 +534,7 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
 
     // Send approval notification email to the creator (in reply to original)
     let approverName = 'Approver';
+    let approverSignature = '';
     try {
       const docResult = await query(
         `SELECT sd.project_title, sd.created_by, u.name as creator_name, u.email as creator_email
@@ -544,8 +545,9 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
       
       if (docResult.rows.length > 0) {
         const doc = docResult.rows[0] as Record<string, string>;
-        const approverResult = await query('SELECT name FROM users WHERE id = ?', [approval.approver_id]);
+        const approverResult = await query('SELECT name, email_signature FROM users WHERE id = ?', [approval.approver_id]);
         approverName = (approverResult.rows[0] as Record<string, string>)?.name || 'Approver';
+        approverSignature = (approverResult.rows[0] as Record<string, string>)?.email_signature || '';
 
         // Get the original message ID for threading (try multiple sources)
         let originalMessageId = (approval.message_id as string) || '';
@@ -573,7 +575,8 @@ approvalsRouter.post('/:approvalId/approve', async (req: Request, res: Response)
             doc.creator_name,
             approverName,
             doc.project_title,
-            originalMessageId
+            originalMessageId,
+            approverSignature
           );
           console.log('[Approvals] Approval notification sent to creator:', doc.creator_email, 'messageId:', emailResult.messageId, 'threadedTo:', originalMessageId || '(new thread)');
         } catch (emailErr) {
@@ -708,8 +711,9 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
       [approval.signoff_document_id]
     );
 
-    const approverResult = await query('SELECT name FROM users WHERE id = ?', [approval.approver_id]);
+    const approverResult = await query('SELECT name, email_signature FROM users WHERE id = ?', [approval.approver_id]);
     const approverName = (approverResult.rows[0] as Record<string, string>)?.name || 'Approver';
+    const approverSignature = (approverResult.rows[0] as Record<string, string>)?.email_signature || '';
 
     // Always sync submission rows regardless of email lookup/sending outcome.
     await query(
@@ -764,7 +768,8 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
             doc.project_title,
             comments,
             originalMessageId,
-            checklist.map((item) => item.text)
+            checklist.map((item) => item.text),
+            approverSignature
           );
           console.log('[Approvals] Rejection notification sent to creator:', doc.creator_email, 'messageId:', emailResult.messageId, 'threadedTo:', originalMessageId || '(new thread)');
             logAuditEvent({

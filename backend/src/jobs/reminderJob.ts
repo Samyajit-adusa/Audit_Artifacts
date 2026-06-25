@@ -5,14 +5,15 @@ import { logAuditEvent } from '../services/auditService';
 const DEFAULT_MAX_REMINDERS = 3;
 const HIGH_RISK_MAX_REMINDERS = 5;
 const DEFAULT_REMINDER_INTERVAL_HOURS = 24;
-const HIGH_RISK_REMINDER_INTERVAL_HOURS = 12;
 const HIGH_RISK_ESCALATE_AT_REMINDER = 2;
 
 export async function runReminderJob(): Promise<void> {
   try {
     // Load pending approvals and decide cadence by risk level.
     const result = await query(
-      `SELECT a.id, a.approver_id, a.signoff_document_id, a.reminder_count, a.last_reminder_at, a.created_at,
+          `SELECT a.id, a.approver_id, a.signoff_document_id, a.reminder_count, a.last_reminder_at, a.created_at,
+            a.message_id as approval_message_id,
+              s.sent_date as approval_request_sent_at,
               u.name as approver_name, u.email as approver_email,
               sd.project_title, sd.risk_level,
               cu.name as creator_name, cu.email as creator_email
@@ -20,6 +21,9 @@ export async function runReminderJob(): Promise<void> {
        JOIN users u ON a.approver_id = u.id
        JOIN signoff_documents sd ON a.signoff_document_id = sd.id
        JOIN users cu ON sd.created_by = cu.id
+       LEFT JOIN submissions s
+         ON s.signoff_document_id = a.signoff_document_id
+        AND LOWER(TRIM(s.sent_to_email)) = LOWER(TRIM(u.email))
        WHERE a.status = 'pending'
       `
     );
@@ -41,14 +45,20 @@ export async function runReminderJob(): Promise<void> {
         const riskLevel = ((approval.risk_level as string) || 'low').toLowerCase() as 'low' | 'medium' | 'high';
         const isHighRisk = riskLevel === 'high';
         const maxReminders = isHighRisk ? HIGH_RISK_MAX_REMINDERS : DEFAULT_MAX_REMINDERS;
-        const intervalHours = isHighRisk ? HIGH_RISK_REMINDER_INTERVAL_HOURS : DEFAULT_REMINDER_INTERVAL_HOURS;
+        const intervalHours = DEFAULT_REMINDER_INTERVAL_HOURS;
 
         const reminderCount = Number(approval.reminder_count || 0);
         if (reminderCount >= maxReminders) {
           continue;
         }
 
-        const lastTouchMs = toMs(approval.last_reminder_at) || toMs(approval.created_at);
+        const approvalRequestSentAtMs = toMs(approval.approval_request_sent_at);
+        if (!approvalRequestSentAtMs) {
+          // Do not remind unless the original approval request email was actually sent.
+          continue;
+        }
+
+        const lastTouchMs = toMs(approval.last_reminder_at) || approvalRequestSentAtMs;
         const elapsedHours = lastTouchMs > 0 ? (nowMs - lastTouchMs) / (1000 * 60 * 60) : Number.MAX_SAFE_INTEGER;
         if (elapsedHours < intervalHours) {
           continue;
@@ -63,7 +73,8 @@ export async function runReminderJob(): Promise<void> {
           approval.project_title as string,
           approval.signoff_document_id as string,
           newReminderCount,
-          riskLevel
+          riskLevel,
+          String(approval.approval_message_id || '')
         );
 
         if (isHighRisk && newReminderCount === HIGH_RISK_ESCALATE_AT_REMINDER) {
@@ -74,7 +85,8 @@ export async function runReminderJob(): Promise<void> {
             approval.approver_email as string,
             approval.project_title as string,
             approval.signoff_document_id as string,
-            newReminderCount
+            newReminderCount,
+            String(approval.approval_message_id || '')
           );
 
           logAuditEvent({

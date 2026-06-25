@@ -18,6 +18,60 @@ interface EmailResult {
   messageId: string;
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function normalizeSignatureHtml(signature?: string): string {
+  const raw = String(signature || '').trim();
+  if (!raw) {
+    return '';
+  }
+
+  return escapeHtml(raw)
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .join('<br/>');
+}
+
+function renderSignatureBlock(signature?: string, fallbackName?: string): string {
+  const rendered = normalizeSignatureHtml(signature);
+  if (rendered) {
+    return `
+      <div style="margin-top: 20px; color: #374151; font-size: 14px; line-height: 1.5;">
+        ${rendered}
+      </div>
+    `;
+  }
+
+  const fallback = String(fallbackName || '').trim();
+  if (!fallback) {
+    return '';
+  }
+
+  return `
+    <p style="margin-top: 20px; color: #374151; font-size: 14px;">Thank you,<br/>${escapeHtml(fallback)}</p>
+  `;
+}
+
+function buildThreadHeaders(messageId?: string): Pick<EmailOptions, 'inReplyTo' | 'references'> {
+  const normalized = String(messageId || '').trim();
+  if (!normalized) {
+    return {};
+  }
+
+  return {
+    inReplyTo: normalized,
+    references: normalized,
+  };
+}
+
 const TRANSIENT_SMTP_ERRORS = new Set([
   'ECONNRESET',
   'ETIMEDOUT',
@@ -169,7 +223,8 @@ export async function sendApprovalRequest(
   signoffId: string,
   creatorEmail?: string,
   riskLevel?: 'low' | 'medium' | 'high',
-  inReplyToMessageId?: string
+  inReplyToMessageId?: string,
+  creatorSignature?: string
 ): Promise<EmailResult> {
   const approvalLink = `${process.env.APP_URL || 'http://localhost:3000'}/approvals/${signoffId}`;
   const normalizedApprovers = approverEmails.map((email) => (email || '').trim().toLowerCase());
@@ -185,6 +240,7 @@ export async function sendApprovalRequest(
         Review & Approve
       </a>
       <p style="color: #6b7280; font-size: 14px;">If the button doesn't work, copy this link: ${approvalLink}</p>
+      ${renderSignatureBlock(creatorSignature)}
       <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;" />
       <p style="color: #9ca3af; font-size: 12px;">This is an automated message from the QA Sign-Off Automation System.</p>
     </div>
@@ -210,7 +266,8 @@ export async function sendApprovalNotification(
   creatorName: string,
   approverName: string,
   projectTitle: string,
-  inReplyToMessageId: string
+  inReplyToMessageId: string,
+  approverSignature?: string
 ): Promise<EmailResult> {
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -218,7 +275,7 @@ export async function sendApprovalNotification(
       <p>Hi ${creatorName},</p>
       <p>Your QA Sign-Off document for <strong>${projectTitle}</strong> has been <strong style="color: #16a34a;">approved</strong> by all designated approvers.</p>
       <p>Final approval was given by <strong>${approverName}</strong>.</p>
-      <p>Thank you,<br/>${approverName}</p>
+      ${renderSignatureBlock(approverSignature, approverName)}
       <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;" />
       <p style="color: #9ca3af; font-size: 12px;">This is an automated message from the QA Sign-Off Automation System.</p>
     </div>
@@ -226,10 +283,9 @@ export async function sendApprovalNotification(
 
   const result = await sendEmail({
     to: [creatorEmail],
-    subject: `Re: [Action Required] QA Sign-Off Approval - ${projectTitle}`,
+    subject: `[Approved] QA Sign-Off - ${projectTitle}`,
     html,
-    inReplyTo: inReplyToMessageId,
-    references: inReplyToMessageId,
+    ...buildThreadHeaders(inReplyToMessageId),
   });
 
   return result;
@@ -242,7 +298,8 @@ export async function sendRejectionNotification(
   projectTitle: string,
   rejectionComments: string,
   inReplyToMessageId: string,
-  checklistItems?: string[]
+  checklistItems?: string[],
+  approverSignature?: string
 ): Promise<EmailResult> {
   const checklistHtml = checklistItems && checklistItems.length > 0
     ? `<p><strong>Resubmission Checklist:</strong></p><ul>${checklistItems.map((item) => `<li>${item}</li>`).join('')}</ul>`
@@ -259,6 +316,7 @@ export async function sendRejectionNotification(
         ${rejectionComments || 'No comments provided'}
       </div>
       ${checklistHtml}
+      ${renderSignatureBlock(approverSignature, approverName)}
       <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;" />
       <p style="color: #9ca3af; font-size: 12px;">This is an automated message from the QA Sign-Off Automation System.</p>
     </div>
@@ -266,10 +324,9 @@ export async function sendRejectionNotification(
 
   const result = await sendEmail({
     to: [creatorEmail],
-    subject: `Re: [Action Required] QA Sign-Off Approval - ${projectTitle}`,
+    subject: `[Rejected] QA Sign-Off - ${projectTitle}`,
     html,
-    inReplyTo: inReplyToMessageId,
-    references: inReplyToMessageId,
+    ...buildThreadHeaders(inReplyToMessageId),
   });
 
   return result;
@@ -284,7 +341,9 @@ export async function sendResubmissionEmail(
   originalRejectionReason: string,
   resubmissionNotes: string,
   checklistItems: string[],
-  documentPath: string
+  documentPath: string,
+  inReplyToMessageId?: string,
+  creatorSignature?: string
 ): Promise<EmailResult> {
   const appUrl = process.env.APP_URL || 'http://localhost:3000';
   const approvalLink = `${appUrl}/approvals/${signoffId}`;
@@ -325,6 +384,7 @@ export async function sendResubmissionEmail(
       </div>
       
       <p style="color: #6b7280; font-size: 14px;">If the button doesn't work, copy this link: ${approvalLink}</p>
+      ${renderSignatureBlock(creatorSignature, creatorName)}
       
       <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;" />
       <p style="color: #9ca3af; font-size: 12px;">This is an automated email from the QA Sign-Off System.</p>
@@ -336,6 +396,7 @@ export async function sendResubmissionEmail(
     subject: `[Resubmitted] QA Sign-Off: ${projectTitle}`,
     html,
     attachments: [{ filename: `SignOff_${projectTitle}_Resubmitted.docx`, path: documentPath }],
+    ...buildThreadHeaders(inReplyToMessageId),
   });
 }
 
@@ -345,7 +406,8 @@ export async function sendReminderEmail(
   projectTitle: string,
   signoffId: string,
   reminderCount: number,
-  riskLevel?: 'low' | 'medium' | 'high'
+  riskLevel?: 'low' | 'medium' | 'high',
+  inReplyToMessageId?: string
 ): Promise<EmailResult> {
   const approvalLink = `${process.env.APP_URL || 'http://localhost:3000'}/approvals/${signoffId}`;
 
@@ -369,6 +431,7 @@ export async function sendReminderEmail(
     to: [approverEmail],
     subject: `${riskPrefix}[Reminder ${reminderCount}] QA Sign-Off Approval Pending - ${projectTitle}`,
     html,
+    ...buildThreadHeaders(inReplyToMessageId),
   });
 
   return result;
@@ -381,7 +444,8 @@ export async function sendHighRiskEscalationEmail(
   approverEmail: string,
   projectTitle: string,
   signoffId: string,
-  reminderCount: number
+  reminderCount: number,
+  inReplyToMessageId?: string
 ): Promise<EmailResult> {
   const approvalLink = `${process.env.APP_URL || 'http://localhost:3000'}/approvals/${signoffId}`;
   const html = `
@@ -403,5 +467,6 @@ export async function sendHighRiskEscalationEmail(
     to: [creatorEmail],
     subject: `[Escalation][High Risk] QA Sign-Off Pending - ${projectTitle}`,
     html,
+    ...buildThreadHeaders(inReplyToMessageId),
   });
 }
