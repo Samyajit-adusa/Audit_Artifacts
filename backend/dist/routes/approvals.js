@@ -6,8 +6,26 @@ const db_mysql_1 = require("../db-mysql");
 const emailService_1 = require("../services/emailService");
 const rejectionTaxonomyService_1 = require("../services/rejectionTaxonomyService");
 const resubmissionChecklistService_1 = require("../services/resubmissionChecklistService");
+const aiService_1 = require("../services/aiService");
 const auditService_1 = require("../services/auditService");
 exports.approvalsRouter = (0, express_1.Router)();
+function checklistItemsFromTexts(texts) {
+    return texts
+        .map((text, index) => String(text || '').trim())
+        .filter(Boolean)
+        .map((text, index) => {
+        const slug = text
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/(^-|-$)/g, '')
+            .slice(0, 28);
+        return {
+            id: slug ? `ai-${index + 1}-${slug}` : `ai-${index + 1}`,
+            text,
+            status: 'pending',
+        };
+    });
+}
 function parseCcEmails(value) {
     if (!value) {
         return [];
@@ -568,7 +586,16 @@ exports.approvalsRouter.post('/:approvalId/reject', async (req, res) => {
             });
         }
         const taxonomy = (0, rejectionTaxonomyService_1.classifyRejectionComments)(comments);
-        const checklist = (0, resubmissionChecklistService_1.buildResubmissionChecklist)(taxonomy.category, taxonomy.severity, comments);
+        const staticChecklist = (0, resubmissionChecklistService_1.buildResubmissionChecklist)(taxonomy.category, taxonomy.severity, comments);
+        const aiChecklist = await (0, aiService_1.generateResubmissionUpdateChecklist)({
+            creatorName: 'Creator',
+            projectTitle: 'QA Sign-Off',
+            rejectionReason: comments,
+            existingChecklist: staticChecklist.map((item) => item.text),
+        });
+        const checklist = aiChecklist.usedAI
+            ? checklistItemsFromTexts(aiChecklist.items)
+            : staticChecklist;
         // Update approval with rejection details
         await (0, db_mysql_1.query)(`UPDATE approvals SET status = 'rejected', approved_at = CURRENT_TIMESTAMP, comments = ?,
         rejection_category = ?, rejection_severity = ?, rejection_tags = ?, rejection_summary = ?,
@@ -686,6 +713,8 @@ exports.approvalsRouter.post('/:approvalId/reject', async (req, res) => {
                 severity: taxonomy.severity,
                 summary: taxonomy.summary,
                 checklistItems: checklist.length,
+                checklistGeneratedByAI: aiChecklist.usedAI,
+                checklistModel: aiChecklist.modelUsed || null,
             }
         });
     }

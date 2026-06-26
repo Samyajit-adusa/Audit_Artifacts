@@ -3,9 +3,28 @@ import { query } from '../db-mysql';
 import { sendEmail, sendApprovalNotification, sendRejectionNotification } from '../services/emailService';
 import { classifyRejectionComments } from '../services/rejectionTaxonomyService';
 import { buildResubmissionChecklist } from '../services/resubmissionChecklistService';
+import { generateResubmissionUpdateChecklist } from '../services/aiService';
 import { logAuditEvent } from '../services/auditService';
 
 export const approvalsRouter = Router();
+
+function checklistItemsFromTexts(texts: string[]) {
+  return texts
+    .map((text, index) => String(text || '').trim())
+    .filter(Boolean)
+    .map((text, index) => {
+      const slug = text
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '')
+        .slice(0, 28);
+      return {
+        id: slug ? `ai-${index + 1}-${slug}` : `ai-${index + 1}`,
+        text,
+        status: 'pending' as const,
+      };
+    });
+}
 
 function parseCcEmails(value: unknown): string[] {
   if (!value) {
@@ -712,7 +731,18 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
     }
 
     const taxonomy = classifyRejectionComments(comments);
-    const checklist = buildResubmissionChecklist(taxonomy.category, taxonomy.severity, comments);
+    const staticChecklist = buildResubmissionChecklist(taxonomy.category, taxonomy.severity, comments);
+
+    const aiChecklist = await generateResubmissionUpdateChecklist({
+      creatorName: 'Creator',
+      projectTitle: 'QA Sign-Off',
+      rejectionReason: comments,
+      existingChecklist: staticChecklist.map((item) => item.text),
+    });
+
+    const checklist = aiChecklist.usedAI
+      ? checklistItemsFromTexts(aiChecklist.items)
+      : staticChecklist;
     
     // Update approval with rejection details
     await query(
@@ -875,6 +905,8 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
         severity: taxonomy.severity,
         summary: taxonomy.summary,
         checklistItems: checklist.length,
+        checklistGeneratedByAI: aiChecklist.usedAI,
+        checklistModel: aiChecklist.modelUsed || null,
       }
     });
   } catch (error) {
