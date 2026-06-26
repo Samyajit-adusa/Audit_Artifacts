@@ -362,29 +362,45 @@ export default function SignOffWizard() {
       return undefined
     }
 
+    const asText = (value: unknown, fallback = ''): string => {
+      if (typeof value === 'string') return value
+      if (Array.isArray(value)) return value.map((entry) => String(entry || '').trim()).filter(Boolean).join(', ')
+      if (value === undefined || value === null) return fallback
+      return String(value)
+    }
+
+    const asList = (value: unknown): string[] => {
+      if (Array.isArray(value)) {
+        return value.map((entry) => String(entry || '').trim()).filter(Boolean)
+      }
+      const text = String(value || '').trim()
+      if (!text) return []
+      return text.split(',').map((entry) => entry.trim()).filter(Boolean)
+    }
+
     // Build full project title: "PRJ_ID_ ProjectName _ StorySummary"
     const storyShort = jiraData?.summary?.replace(/\s*-\s*QA Test Execution$/i, '') || ''
-    const rawPrjId = selectedProjectId || (getAnswer('project_prj_id', 'q_project_prj_id') as string) || jiraData?.projectKey || ''
-    const prjMatch = rawPrjId.match(/PRJ\d+/i)
+    const rawPrjId = asText(selectedProjectId || getAnswer('project_prj_id', 'q_project_prj_id') || jiraData?.projectKey || '')
+    const prjMatch = String(rawPrjId || '').match(/PRJ\d+/i)
     const prjId = prjMatch ? prjMatch[0].toUpperCase() : rawPrjId
     const fullProjectTitle = prjId && jiraData?.projectName
       ? `${prjId}_ ${jiraData.projectName} _ ${storyShort}`
-      : answers['project_title'] || ''
+      : asText(answers['project_title'], '')
 
     return {
       projectTitle: fullProjectTitle,
       projectPrjId: prjId,
-      projectReleaseName: answers['release_name'] || jiraData?.projectName || '',
-      sprintName: jiraData?.sprintName || (getAnswer('sprint_name') as string) || '',
-      projectDescription: jiraData?.projectDescription || answers['project_description'] || '',
-      applicationsUnderTest: ((getAnswer('applications_under_test', 'q_applications')) as string)?.split(',').map(s => s.trim()).filter(Boolean) || [],
-      testingPhases: buildTestingPhases((getAnswer('testing_phases', 'q_testing_phases') as string[]) || []),
-      deliverablesCompleted: [((getAnswer('deliverables_completed', 'q_deliverables')) as string) || jiraData?.inScopeItems || ''],
-      inScopeItems: jiraData?.inScopeItems || (getAnswer('in_scope_items', 'q_in_scope') as string) || '',
-      outOfScopeItems: (getAnswer('out_of_scope_items', 'q_out_scope') as string) || 'NA',
-      signoffResponse: (getAnswer('signoff_response', 'q_signoff_response') as string) || 'QA Signed off and Accepted',
-      outstandingIssues: (getAnswer('outstanding_issues', 'q_outstanding') as string) || 'N/A',
-      additionalComments: (getAnswer('additional_comments', 'q_comments') as string) || 'NA',
+      projectReleaseName: asText(answers['release_name'], jiraData?.projectName || ''),
+      sprintName: asText(jiraData?.sprintName || getAnswer('sprint_name') || ''),
+      projectDescription: asText(jiraData?.projectDescription || answers['project_description'] || ''),
+      applicationsUnderTest: asList(getAnswer('applications_under_test', 'q_applications')),
+      testingPhases: buildTestingPhases(asList(getAnswer('testing_phases', 'q_testing_phases'))),
+      deliverablesCompleted: [asText(getAnswer('deliverables_completed', 'q_deliverables') || jiraData?.inScopeItems || '')],
+      inScopeItems: asText(jiraData?.inScopeItems || getAnswer('in_scope_items', 'q_in_scope') || ''),
+      outOfScopeItems: asText(getAnswer('out_of_scope_items', 'q_out_scope') || 'NA'),
+      signoffResponse: asText(getAnswer('signoff_response', 'q_signoff_response') || 'QA Signed off and Accepted'),
+      outstandingIssues: asText(getAnswer('outstanding_issues', 'q_outstanding') || 'N/A'),
+      additionalComments: asText(getAnswer('additional_comments', 'q_comments') || 'NA'),
       exitCriteria: buildExitCriteria(jiraData),
       defectMatrix: jiraData?.defectMatrix || { critical: { blocked: 0, closed: 0 }, major: { blocked: 0, closed: 0 }, medium: { blocked: 0, closed: 0 }, minor: { blocked: 0, closed: 0 }, trivial: { blocked: 0, closed: 0 } },
       testEvidences: jiraData?.attachments?.map(a => a.filename).join(', ') || jiraData?.testEvidences || '',
@@ -392,15 +408,15 @@ export default function SignOffWizard() {
       testEvidenceFile: '',
       defectSummary: jiraData?.defectSummary || 'NA',
       executionReportLink: '',
-      preparedBy: (getAnswer('prepared_by', 'q_prepared_by') as string) || '',
+      preparedBy: asText(getAnswer('prepared_by', 'q_prepared_by') || ''),
       preparedDate: new Date().toLocaleDateString('en-US'),
-      storyName: (getAnswer('reference_document_title', 'q_reference_document_title') as string) || 'NA',
+      storyName: asText(getAnswer('reference_document_title', 'q_reference_document_title') || 'NA'),
       storyOwner: jiraData?.assignee || '',
-      documentOwner: documentOwnerMode === 'same-as-po' ? ((getAnswer('product_owner', 'q_product_owner') as string) || '') : documentOwnerMode === 'na' ? '' : (getAnswer('document_owner', 'q_document_owner') as string) || 'NA',
-      productOwner: (getAnswer('product_owner', 'q_product_owner') as string) || '',
-      scrumMaster: (getAnswer('scrum_master', 'q_scrum_master') as string) || '',
+      documentOwner: documentOwnerMode === 'same-as-po' ? asText(getAnswer('product_owner', 'q_product_owner') || '') : documentOwnerMode === 'na' ? '' : asText(getAnswer('document_owner', 'q_document_owner') || 'NA'),
+      productOwner: asText(getAnswer('product_owner', 'q_product_owner') || ''),
+      scrumMaster: asText(getAnswer('scrum_master', 'q_scrum_master') || ''),
       version: '0.1',
-      author: (getAnswer('prepared_by', 'q_prepared_by') as string) || '',
+      author: asText(getAnswer('prepared_by', 'q_prepared_by') || ''),
       date: new Date().toLocaleDateString('en-US'),
     }
   }
@@ -415,10 +431,13 @@ export default function SignOffWizard() {
     return text || 'Not provided'
   }
 
-  const reviewFormData = buildFormDataFromCurrentInputs()
-  const enabledTestingPhases = Object.entries(reviewFormData.testingPhases || {})
-    .filter(([, enabled]) => enabled)
-    .map(([phase]) => phase)
+  const shouldBuildReviewData = step === 'review'
+  const reviewFormData = shouldBuildReviewData ? buildFormDataFromCurrentInputs() : undefined
+  const enabledTestingPhases = shouldBuildReviewData && reviewFormData
+    ? Object.entries(reviewFormData.testingPhases || {})
+        .filter(([, enabled]) => enabled)
+        .map(([phase]) => phase)
+    : []
 
   async function handleGenerate() {
     setGenerating(true)
