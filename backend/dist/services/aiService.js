@@ -3,6 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.generateResubmissionUpdateChecklist = generateResubmissionUpdateChecklist;
 exports.generateQuestions = generateQuestions;
 exports.generateFallbackQuestionsFromRoute = generateFallbackQuestionsFromRoute;
 exports.generateStructuredSignoffPayload = generateStructuredSignoffPayload;
@@ -31,6 +32,186 @@ function getOpenAI() {
     return _openai;
 }
 const QUESTION_TYPES = ['text', 'multiselect', 'select', 'textarea'];
+const AI_MAX_RETRIES = Math.max(1, Number(process.env.AI_QUESTION_RETRIES || 3));
+const AI_RETRY_BASE_DELAY_MS = Math.max(100, Number(process.env.AI_RETRY_BASE_DELAY_MS || 600));
+function sleep(ms) {
+    return new Promise((resolve) => {
+        setTimeout(resolve, ms);
+    });
+}
+function getAiErrorMessage(error) {
+    const message = String(error?.message || 'Unknown AI error');
+    return message.length > 220 ? `${message.slice(0, 220)}...` : message;
+}
+function getAiErrorStatus(error) {
+    const candidate = error;
+    const status = Number(candidate?.status || candidate?.response?.status || 0);
+    return Number.isFinite(status) && status > 0 ? status : undefined;
+}
+function isTransientAiError(error) {
+    const status = getAiErrorStatus(error);
+    if (status && [408, 409, 425, 429, 500, 502, 503, 504].includes(status)) {
+        return true;
+    }
+    const message = getAiErrorMessage(error).toLowerCase();
+    const transientMarkers = [
+        'premature close',
+        'fetch failed',
+        'socket hang up',
+        'econnreset',
+        'etimedout',
+        'enotfound',
+        'eai_again',
+        'network',
+        'temporarily unavailable',
+    ];
+    return transientMarkers.some((marker) => message.includes(marker));
+}
+const QUESTION_GENERATION_SYSTEM_PROMPT = 'You are a QA process assistant helping generate a sign-off document. Generate targeted questions to gather the required information. Be concise and professional. Return a JSON object with a "questions" array.';
+async function requestQuestionGenerationFromAi(modelName, prompt, systemPrompt = QUESTION_GENERATION_SYSTEM_PROMPT) {
+    const rawFallbackModels = String(process.env.AI_FALLBACK_MODELS || 'gpt-4o-mini')
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+        .filter((entry) => entry !== modelName);
+    const modelCandidates = [modelName, ...rawFallbackModels];
+    let lastError;
+    for (let modelIndex = 0; modelIndex < modelCandidates.length; modelIndex += 1) {
+        const activeModel = modelCandidates[modelIndex];
+        const isFinalModel = modelIndex === modelCandidates.length - 1;
+        for (let attempt = 1; attempt <= AI_MAX_RETRIES; attempt += 1) {
+            try {
+                if (attempt > 1) {
+                    console.warn(`[AI] Retrying question generation (${attempt}/${AI_MAX_RETRIES}) using ${activeModel}`);
+                }
+                const response = await getOpenAI().chat.completions.create({
+                    model: activeModel,
+                    messages: [
+                        {
+                            role: 'system',
+                            content: systemPrompt,
+                        },
+                        { role: 'user', content: prompt }
+                    ],
+                    temperature: 0.3,
+                });
+                const content = response.choices[0]?.message?.content || null;
+                return { content, modelUsed: activeModel };
+            }
+            catch (error) {
+                lastError = error;
+                const transient = isTransientAiError(error);
+                const canRetryAttempt = transient && attempt < AI_MAX_RETRIES;
+                if (!canRetryAttempt) {
+                    if (!isFinalModel && transient) {
+                        console.warn(`[AI] Switching question-generation model from ${activeModel} to ${modelCandidates[modelIndex + 1]} after transient failures.`);
+                        break;
+                    }
+                    throw error;
+                }
+                const waitMs = Math.min(5000, AI_RETRY_BASE_DELAY_MS * Math.pow(2, attempt - 1));
+                console.warn(`[AI] Transient question-generation error (${attempt}/${AI_MAX_RETRIES}) with ${activeModel}: ${getAiErrorMessage(error)}. Waiting ${waitMs}ms before retry.`);
+                await sleep(waitMs);
+            }
+        }
+    }
+    throw lastError instanceof Error ? lastError : new Error('Question generation failed after retries');
+}
+function sanitizeChecklistItems(values, maxItems = 8) {
+    if (!Array.isArray(values)) {
+        return [];
+    }
+    const normalized = values
+        .map((value) => String(value || '').trim())
+        .filter(Boolean)
+        .map((text) => text.length > 180 ? `${text.slice(0, 177).trim()}...` : text);
+    return Array.from(new Set(normalized)).slice(0, maxItems);
+}
+function buildFallbackResubmissionUpdates(input) {
+    const existing = sanitizeChecklistItems(input.existingChecklist || [], 8);
+    if (existing.length > 0) {
+        return existing;
+    }
+    const reason = String(input.rejectionReason || '').trim();
+    const notes = String(input.resubmissionNotes || '').trim();
+    const fallback = [
+        'Addressed all rejection comments and validated the updated sign-off sections.',
+        'Refreshed supporting evidence and linked it to the updated scope.',
+        'Updated summary comments to explain what changed and why.',
+        'Verified Product Owner and Scrum Master alignment before resubmission.',
+    ];
+    if (reason.toLowerCase().includes('security')) {
+        fallback.push('Included security validation results for the applied fixes.');
+    }
+    if (reason.toLowerCase().includes('defect') || reason.toLowerCase().includes('test')) {
+        fallback.push('Re-ran impacted test scenarios and confirmed defect closure evidence.');
+    }
+    if (notes) {
+        fallback.push(`Captured creator notes for reviewers: ${notes.length > 120 ? `${notes.slice(0, 117)}...` : notes}`);
+    }
+    return Array.from(new Set(fallback)).slice(0, 8);
+}
+async function generateResubmissionUpdateChecklist(input) {
+    const modelName = process.env.COPILOT_MODEL || 'gpt-4o';
+    const rejectionReason = String(input.rejectionReason || '').trim();
+    const resubmissionNotes = String(input.resubmissionNotes || '').trim();
+    if (!rejectionReason) {
+        return {
+            items: buildFallbackResubmissionUpdates(input),
+            usedAI: false,
+        };
+    }
+    const systemPrompt = `You generate concise QA resubmission checklists for approver emails.
+Return strict JSON only: {"checklist": ["item1", "item2", ...]}.
+Rules:
+- 4 to 6 checklist items.
+- Each item must be action-oriented and specific.
+- Focus on updates completed by the creator to address rejection feedback.
+- Do not include placeholders, apologies, or markdown bullets.
+- Keep each item under 150 characters.`;
+    const userPrompt = `Creator: ${input.creatorName || 'Creator'}
+Project: ${input.projectTitle || 'Project'}
+Original rejection reason:
+${rejectionReason}
+
+Creator resubmission notes:
+${resubmissionNotes || 'No additional notes provided.'}
+
+Existing static checklist context (optional):
+${(input.existingChecklist || []).join('\n') || 'None'}
+
+Return only JSON with key "checklist".`;
+    try {
+        const { content, modelUsed } = await requestQuestionGenerationFromAi(modelName, userPrompt, systemPrompt);
+        const jsonMatch = String(content || '').match(/\{[\s\S]*\}/);
+        if (!jsonMatch) {
+            return {
+                items: buildFallbackResubmissionUpdates(input),
+                usedAI: false,
+            };
+        }
+        const parsed = JSON.parse(jsonMatch[0]);
+        const aiItems = sanitizeChecklistItems(parsed.checklist ?? parsed.updates, 8);
+        if (aiItems.length === 0) {
+            return {
+                items: buildFallbackResubmissionUpdates(input),
+                usedAI: false,
+            };
+        }
+        return {
+            items: aiItems,
+            usedAI: true,
+            modelUsed,
+        };
+    }
+    catch (error) {
+        console.warn('[AI] Failed to generate resubmission checklist with AI:', getAiErrorMessage(error));
+        return {
+            items: buildFallbackResubmissionUpdates(input),
+            usedAI: false,
+        };
+    }
+}
 // Known project PRJ IDs for reference
 const KNOWN_PROJECTS = [
     'PRJ01954 - FL Reporting Platform Industrialization',
@@ -98,7 +279,6 @@ function resolveActiveTemplateFields() {
 async function generateQuestions(jiraData) {
     console.log('[AI] generateQuestions called');
     console.log('[AI] GITHUB_COPILOT_PAT set:', !!process.env.GITHUB_COPILOT_PAT);
-    console.log('[AI] PAT prefix:', process.env.GITHUB_COPILOT_PAT?.slice(0, 15));
     // Determine which fields are already populated from Jira
     const populatedFields = new Set();
     if (jiraData.projectName)
@@ -121,18 +301,7 @@ async function generateQuestions(jiraData) {
     const prompt = buildQuestionPrompt(missingFields, jiraData);
     try {
         console.log('[AI] Calling GitHub Models API with model:', modelName);
-        const response = await getOpenAI().chat.completions.create({
-            model: modelName,
-            messages: [
-                {
-                    role: 'system',
-                    content: `You are a QA process assistant helping generate a sign-off document. Generate targeted questions to gather the required information. Be concise and professional. Return a JSON object with a "questions" array.`
-                },
-                { role: 'user', content: prompt }
-            ],
-            temperature: 0.3,
-        });
-        const content = response.choices[0]?.message?.content;
+        const { content, modelUsed } = await requestQuestionGenerationFromAi(modelName, prompt);
         console.log('[AI] Response received, length:', content?.length);
         if (!content) {
             console.warn('[AI] Empty response, using fallback');
@@ -153,15 +322,16 @@ async function generateQuestions(jiraData) {
             };
         }
         const parsed = JSON.parse(jsonMatch[0]);
-        const questions = normalizeAndCompleteQuestions(parsed.questions, missingFields, modelName);
+        const questions = normalizeAndCompleteQuestions(parsed.questions, missingFields, modelUsed);
         return {
             questions,
             aiSummary: buildQuestionGenerationSummary(activeFields.length, autoFilledFromJira, questions),
         };
     }
     catch (aiError) {
-        console.error('[AI] API call failed:', aiError.message);
-        const questions = withQuestionMeta(generateFallbackQuestions(missingFields), 'fallback', 'rule-engine', 'ai_request_failed');
+        const reason = isTransientAiError(aiError) ? 'ai_transient_failure' : 'ai_request_failed';
+        console.error('[AI] API call failed:', getAiErrorMessage(aiError));
+        const questions = withQuestionMeta(generateFallbackQuestions(missingFields), 'fallback', 'rule-engine', reason);
         return {
             questions,
             aiSummary: buildQuestionGenerationSummary(activeFields.length, autoFilledFromJira, questions),

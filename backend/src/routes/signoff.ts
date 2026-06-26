@@ -5,7 +5,13 @@ import fs from 'fs';
 import archiver = require('archiver');
 import { query, generateId } from '../db-mysql';
 import { extractStoryKey, fetchAllDataForSignoff } from '../services/jiraService';
-import { generateQuestions, generateStructuredSignoffPayload, refineNarrativesForTemplate, validateSignoffPayload } from '../services/aiService';
+import {
+  generateQuestions,
+  generateResubmissionUpdateChecklist,
+  generateStructuredSignoffPayload,
+  refineNarrativesForTemplate,
+  validateSignoffPayload,
+} from '../services/aiService';
 import { generateSignOffDocument } from '../services/documentService';
 import { sendApprovalRequest, sendResubmissionEmail } from '../services/emailService';
 import { isJiraProjectKeyAllowed, resolveAllowedJiraKeys } from '../services/projectJiraMapping';
@@ -744,22 +750,45 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
                 effectiveRejectionDetails?.severity ? `Severity: ${effectiveRejectionDetails.severity}` : '',
               ].filter(Boolean);
 
+              const rejectionReasonText = reasonParts.length > 0
+                ? reasonParts.join(' | ')
+                : 'No rejection reason was available from the previous decision.';
+
+              const aiChecklistResult = await generateResubmissionUpdateChecklist({
+                creatorName,
+                projectTitle: String(formData.projectTitle || ''),
+                rejectionReason: rejectionReasonText,
+                resubmissionNotes: String(formData.resubmissionNotes || ''),
+                existingChecklist: effectiveRejectionDetails?.checklist || [],
+              });
+
               emailResult = await sendResubmissionEmail(
                 toApproverEmails,
                 toApproverNames,
                 creatorName,
                 formData.projectTitle,
                 signoffDoc.id as string,
-                reasonParts.length > 0
-                  ? reasonParts.join(' | ')
-                  : 'No rejection reason was available from the previous decision.',
+                rejectionReasonText,
                 formData.resubmissionNotes || 'Updates have been made to address the rejection feedback.',
-                effectiveRejectionDetails?.checklist || [],
+                aiChecklistResult.items,
                 documentPath,
                 threadMessageId || undefined,
                 creatorSignature,
                 chainCcEmails
               );
+
+              logAuditEvent({
+                eventType: 'signoff.resubmission-checklist-generated',
+                entityType: 'signoff_document',
+                entityId: String(signoffDoc.id),
+                actorId: userId,
+                metadata: {
+                  usedAI: aiChecklistResult.usedAI,
+                  modelUsed: aiChecklistResult.modelUsed || null,
+                  itemCount: aiChecklistResult.items.length,
+                  sourceRejectionSignoffId: resubmissionFromSignoffId,
+                },
+              });
             } else {
               emailResult = await sendApprovalRequest(
                 toApproverEmails,

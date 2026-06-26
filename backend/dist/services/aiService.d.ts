@@ -39,6 +39,19 @@ export interface QuestionGenerationResult {
     questions: GeneratedQuestion[];
     aiSummary: QuestionGenerationSummary;
 }
+export interface ResubmissionChecklistInput {
+    creatorName: string;
+    projectTitle: string;
+    rejectionReason: string;
+    resubmissionNotes?: string;
+    existingChecklist?: string[];
+}
+export interface ResubmissionChecklistResult {
+    items: string[];
+    usedAI: boolean;
+    modelUsed?: string;
+}
+export declare function generateResubmissionUpdateChecklist(input: ResubmissionChecklistInput): Promise<ResubmissionChecklistResult>;
 export interface SignoffDraftPayload {
     projectTitle: string;
     projectPrjId: string;

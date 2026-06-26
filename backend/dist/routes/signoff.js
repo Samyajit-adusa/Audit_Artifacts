@@ -652,9 +652,29 @@ exports.signoffRouter.post('/generate', async (req, res) => {
                                 effectiveRejectionDetails?.category ? `Category: ${effectiveRejectionDetails.category}` : '',
                                 effectiveRejectionDetails?.severity ? `Severity: ${effectiveRejectionDetails.severity}` : '',
                             ].filter(Boolean);
-                            emailResult = await (0, emailService_1.sendResubmissionEmail)(toApproverEmails, toApproverNames, creatorName, formData.projectTitle, signoffDoc.id, reasonParts.length > 0
+                            const rejectionReasonText = reasonParts.length > 0
                                 ? reasonParts.join(' | ')
-                                : 'No rejection reason was available from the previous decision.', formData.resubmissionNotes || 'Updates have been made to address the rejection feedback.', effectiveRejectionDetails?.checklist || [], documentPath, threadMessageId || undefined, creatorSignature, chainCcEmails);
+                                : 'No rejection reason was available from the previous decision.';
+                            const aiChecklistResult = await (0, aiService_1.generateResubmissionUpdateChecklist)({
+                                creatorName,
+                                projectTitle: String(formData.projectTitle || ''),
+                                rejectionReason: rejectionReasonText,
+                                resubmissionNotes: String(formData.resubmissionNotes || ''),
+                                existingChecklist: effectiveRejectionDetails?.checklist || [],
+                            });
+                            emailResult = await (0, emailService_1.sendResubmissionEmail)(toApproverEmails, toApproverNames, creatorName, formData.projectTitle, signoffDoc.id, rejectionReasonText, formData.resubmissionNotes || 'Updates have been made to address the rejection feedback.', aiChecklistResult.items, documentPath, threadMessageId || undefined, creatorSignature, chainCcEmails);
+                            (0, auditService_1.logAuditEvent)({
+                                eventType: 'signoff.resubmission-checklist-generated',
+                                entityType: 'signoff_document',
+                                entityId: String(signoffDoc.id),
+                                actorId: userId,
+                                metadata: {
+                                    usedAI: aiChecklistResult.usedAI,
+                                    modelUsed: aiChecklistResult.modelUsed || null,
+                                    itemCount: aiChecklistResult.items.length,
+                                    sourceRejectionSignoffId: resubmissionFromSignoffId,
+                                },
+                            });
                         }
                         else {
                             emailResult = await (0, emailService_1.sendApprovalRequest)(toApproverEmails, toApproverNames, formData.projectTitle, documentPath, signoffDoc.id, creatorEmail, risk.level, threadMessageId || undefined, creatorSignature, chainCcEmails);
