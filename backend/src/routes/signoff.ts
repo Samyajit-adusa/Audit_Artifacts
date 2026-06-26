@@ -251,14 +251,14 @@ signoffRouter.post('/generate-questions', async (req: Request, res: Response) =>
   const { jiraData } = req.body;
 
   try {
-    const questions = await generateQuestions(jiraData || {});
-    res.json({ questions });
+    const result = await generateQuestions(jiraData || {});
+    res.json(result);
   } catch (error) {
     console.error('Error generating AI questions, using fallback:', (error as Error).message);
     // Return fallback questions instead of failing
     const { generateFallbackQuestionsFromRoute } = await import('../services/aiService');
-    const fallbackQuestions = generateFallbackQuestionsFromRoute(jiraData || {});
-    res.json({ questions: fallbackQuestions });
+    const fallbackResult = generateFallbackQuestionsFromRoute(jiraData || {});
+    res.json(fallbackResult);
   }
 });
 

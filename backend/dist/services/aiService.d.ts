@@ -18,6 +18,26 @@ interface GeneratedQuestion {
     options?: string[];
     fieldMapping: string;
     required: boolean;
+    meta?: QuestionMeta;
+}
+type QuestionSource = 'ai' | 'fallback' | 'deterministic';
+interface QuestionMeta {
+    source: QuestionSource;
+    generatedBy: string;
+    reason: string;
+    autoFilledFrom: 'none' | 'jira';
+}
+export interface QuestionGenerationSummary {
+    totalExpectedFields: number;
+    autoFilledFromJira: number;
+    aiGeneratedQuestions: number;
+    fallbackQuestions: number;
+    deterministicQuestions: number;
+    aiCoveragePercent: number;
+}
+export interface QuestionGenerationResult {
+    questions: GeneratedQuestion[];
+    aiSummary: QuestionGenerationSummary;
 }
 export interface SignoffDraftPayload {
     projectTitle: string;
@@ -99,8 +119,8 @@ export interface TemplateNarrativeOutput extends TemplateNarrativeInput {
 interface TemplateNarrativeRefinementOptions {
     preserveJiraTestCaseContent?: boolean;
 }
-export declare function generateQuestions(jiraData: JiraFetchedData): Promise<GeneratedQuestion[]>;
-export declare function generateFallbackQuestionsFromRoute(jiraData: JiraFetchedData): GeneratedQuestion[];
+export declare function generateQuestions(jiraData: JiraFetchedData): Promise<QuestionGenerationResult>;
+export declare function generateFallbackQuestionsFromRoute(jiraData: JiraFetchedData): QuestionGenerationResult;
 export declare function generateStructuredSignoffPayload(jiraData: JiraFetchedData, existingAnswers?: Record<string, unknown>): Promise<SignoffDraftPayload>;
 export declare function validateSignoffPayload(payload: Record<string, unknown>): SignoffValidationResult;
 export declare function refineNarrativesForTemplate(input: TemplateNarrativeInput, options?: TemplateNarrativeRefinementOptions): Promise<TemplateNarrativeOutput>;

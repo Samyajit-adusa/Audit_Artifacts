@@ -7,11 +7,90 @@ exports.sendEmail = sendEmail;
 exports.sendApprovalRequest = sendApprovalRequest;
 exports.sendApprovalNotification = sendApprovalNotification;
 exports.sendRejectionNotification = sendRejectionNotification;
+exports.sendResubmissionEmail = sendResubmissionEmail;
 exports.sendReminderEmail = sendReminderEmail;
 exports.sendHighRiskEscalationEmail = sendHighRiskEscalationEmail;
 const nodemailer_1 = __importDefault(require("nodemailer"));
 const dotenv_1 = __importDefault(require("dotenv"));
 dotenv_1.default.config();
+function normalizeEmailList(values) {
+    if (!values || values.length === 0) {
+        return [];
+    }
+    const seen = new Set();
+    const normalized = [];
+    for (const value of values) {
+        const email = String(value || '').trim().toLowerCase();
+        if (!email || seen.has(email)) {
+            continue;
+        }
+        seen.add(email);
+        normalized.push(email);
+    }
+    return normalized;
+}
+function sanitizeRecipients(to, cc) {
+    const normalizedTo = normalizeEmailList(to);
+    const toSet = new Set(normalizedTo);
+    const normalizedCc = normalizeEmailList(cc).filter((email) => !toSet.has(email));
+    return { to: normalizedTo, cc: normalizedCc };
+}
+function escapeHtml(value) {
+    return value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+function normalizeSignatureHtml(signature) {
+    const raw = String(signature || '').trim();
+    if (!raw) {
+        return '';
+    }
+    return escapeHtml(raw)
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map((line) => line.trimEnd())
+        .join('<br/>');
+}
+function renderSignatureBlock(signature, fallbackName) {
+    const rendered = normalizeSignatureHtml(signature);
+    if (rendered) {
+        return `
+      <div style="margin-top: 20px; color: #374151; font-size: 14px; line-height: 1.5;">
+        ${rendered}
+      </div>
+    `;
+    }
+    const fallback = String(fallbackName || '').trim();
+    if (!fallback) {
+        return '';
+    }
+    return `
+    <p style="margin-top: 20px; color: #374151; font-size: 14px;">Thank you,<br/>${escapeHtml(fallback)}</p>
+  `;
+}
+function normalizeMessageId(value) {
+    const raw = String(value || '').trim();
+    if (!raw) {
+        return '';
+    }
+    if (raw.startsWith('<') && raw.endsWith('>')) {
+        return raw;
+    }
+    return `<${raw.replace(/^<|>$/g, '')}>`;
+}
+function buildThreadHeaders(messageId) {
+    const normalized = normalizeMessageId(messageId);
+    if (!normalized) {
+        return {};
+    }
+    return {
+        inReplyTo: normalized,
+        references: normalized,
+    };
+}
 const TRANSIENT_SMTP_ERRORS = new Set([
     'ECONNRESET',
     'ETIMEDOUT',
@@ -21,6 +100,9 @@ const TRANSIENT_SMTP_ERRORS = new Set([
     'EAI_AGAIN',
     'ENOTFOUND',
 ]);
+const SMTP_CONNECTION_TIMEOUT_MS = Math.max(5000, Number(process.env.SMTP_CONNECTION_TIMEOUT_MS || '15000'));
+const SMTP_GREETING_TIMEOUT_MS = Math.max(5000, Number(process.env.SMTP_GREETING_TIMEOUT_MS || '15000'));
+const SMTP_SOCKET_TIMEOUT_MS = Math.max(10000, Number(process.env.SMTP_SOCKET_TIMEOUT_MS || '30000'));
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -39,9 +121,9 @@ function getTransporter() {
         host: process.env.SMTP_HOST || 'smtp-us.delhaize.com',
         port: parseInt(process.env.SMTP_PORT || '25'),
         secure: false,
-        connectionTimeout: Math.max(3000, Number(process.env.SMTP_CONNECTION_TIMEOUT_MS || '8000')),
-        greetingTimeout: Math.max(3000, Number(process.env.SMTP_GREETING_TIMEOUT_MS || '8000')),
-        socketTimeout: Math.max(5000, Number(process.env.SMTP_SOCKET_TIMEOUT_MS || '15000')),
+        connectionTimeout: SMTP_CONNECTION_TIMEOUT_MS,
+        greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
+        socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
         tls: {
             rejectUnauthorized: false,
         },
@@ -59,9 +141,9 @@ function getTransporterForHost(host) {
         host,
         port: parseInt(process.env.SMTP_PORT || '25'),
         secure: false,
-        connectionTimeout: Math.max(3000, Number(process.env.SMTP_CONNECTION_TIMEOUT_MS || '8000')),
-        greetingTimeout: Math.max(3000, Number(process.env.SMTP_GREETING_TIMEOUT_MS || '8000')),
-        socketTimeout: Math.max(5000, Number(process.env.SMTP_SOCKET_TIMEOUT_MS || '15000')),
+        connectionTimeout: SMTP_CONNECTION_TIMEOUT_MS,
+        greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
+        socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
         tls: {
             rejectUnauthorized: false,
         },
@@ -83,10 +165,11 @@ function getSmtpHosts() {
     return Array.from(new Set(hosts));
 }
 async function sendEmail(options) {
+    const recipients = sanitizeRecipients(options.to, options.cc);
     const mailOptions = {
         from: options.from || process.env.SMTP_FROM || process.env.SMTP_USER,
-        to: options.to.join(', '),
-        cc: options.cc?.length ? options.cc.join(', ') : undefined,
+        to: recipients.to.join(', '),
+        cc: recipients.cc.length ? recipients.cc.join(', ') : undefined,
         replyTo: options.replyTo,
         subject: options.subject,
         html: options.html,
@@ -134,10 +217,8 @@ async function sendEmail(options) {
     }
     throw lastError instanceof Error ? lastError : new Error('Failed to send email');
 }
-async function sendApprovalRequest(approverEmails, approverNames, projectTitle, documentPath, signoffId, creatorEmail, riskLevel, inReplyToMessageId) {
+async function sendApprovalRequest(approverEmails, approverNames, projectTitle, documentPath, signoffId, creatorEmail, riskLevel, inReplyToMessageId, creatorSignature, ccEmails) {
     const approvalLink = `${process.env.APP_URL || 'http://localhost:3000'}/approvals/${signoffId}`;
-    const normalizedApprovers = approverEmails.map((email) => (email || '').trim().toLowerCase());
-    const shouldCcCreator = !!creatorEmail && !normalizedApprovers.includes(creatorEmail.trim().toLowerCase());
     const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
       <h2 style="color: #2563eb;">QA Sign-Off Approval Request</h2>
@@ -148,6 +229,7 @@ async function sendApprovalRequest(approverEmails, approverNames, projectTitle, 
         Review & Approve
       </a>
       <p style="color: #6b7280; font-size: 14px;">If the button doesn't work, copy this link: ${approvalLink}</p>
+      ${renderSignatureBlock(creatorSignature)}
       <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;" />
       <p style="color: #9ca3af; font-size: 12px;">This is an automated message from the QA Sign-Off Automation System.</p>
     </div>
@@ -155,7 +237,7 @@ async function sendApprovalRequest(approverEmails, approverNames, projectTitle, 
     const riskPrefix = riskLevel && riskLevel !== 'low' ? `[${riskLevel.toUpperCase()} RISK] ` : '';
     const result = await sendEmail({
         to: approverEmails,
-        cc: shouldCcCreator ? [creatorEmail] : undefined,
+        cc: ccEmails,
         subject: `${riskPrefix}[Action Required] QA Sign-Off Approval - ${projectTitle}`,
         html,
         attachments: [{ filename: `SignOff_${projectTitle}.docx`, path: documentPath }],
@@ -165,35 +247,47 @@ async function sendApprovalRequest(approverEmails, approverNames, projectTitle, 
     });
     return result;
 }
-async function sendApprovalNotification(creatorEmail, creatorName, approverName, projectTitle, inReplyToMessageId) {
+async function sendApprovalNotification(approverEmails, creatorEmail, creatorName, approverName, projectTitle, inReplyToMessageId, approverSignature, ccEmails) {
     const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
       <h2 style="color: #16a34a;">✅ Sign-Off Approved</h2>
-      <p>Hi ${creatorName},</p>
+      <p>Hello ${creatorName},</p>
       <p>Your QA Sign-Off document for <strong>${projectTitle}</strong> has been <strong style="color: #16a34a;">approved</strong> by all designated approvers.</p>
       <p>Final approval was given by <strong>${approverName}</strong>.</p>
-      <p>Thank you,<br/>${approverName}</p>
+      ${renderSignatureBlock(approverSignature, approverName)}
       <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;" />
       <p style="color: #9ca3af; font-size: 12px;">This is an automated message from the QA Sign-Off Automation System.</p>
     </div>
   `;
+    //const mergedCc = [...approverEmails, ...(ccEmails || [])];
+    const mergedCc = normalizeEmailList([
+        ...approverEmails,
+        ...(ccEmails || [])
+    ]);
     const result = await sendEmail({
         to: [creatorEmail],
-        subject: `Re: [Action Required] QA Sign-Off Approval - ${projectTitle}`,
+        cc: ccEmails,
+        subject: `[Approved] QA Sign-Off - ${projectTitle}`,
         html,
-        inReplyTo: inReplyToMessageId,
-        references: inReplyToMessageId,
+        ...buildThreadHeaders(inReplyToMessageId),
     });
+    // const result = await sendEmail({
+    //   to: [creatorEmail],
+    //   cc: approverEmails,
+    //   subject: `[Approved] QA Sign-Off - ${projectTitle}`,
+    //   html,
+    //   ...buildThreadHeaders(inReplyToMessageId),
+    // });
     return result;
 }
-async function sendRejectionNotification(creatorEmail, creatorName, approverName, projectTitle, rejectionComments, inReplyToMessageId, checklistItems) {
+async function sendRejectionNotification(creatorEmail, creatorName, approverName, projectTitle, rejectionComments, inReplyToMessageId, checklistItems, approverSignature, ccEmails) {
     const checklistHtml = checklistItems && checklistItems.length > 0
         ? `<p><strong>Resubmission Checklist:</strong></p><ul>${checklistItems.map((item) => `<li>${item}</li>`).join('')}</ul>`
         : '';
     const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
       <h2 style="color: #dc2626;">Sign-Off Rejected</h2>
-      <p>Hi ${creatorName},</p>
+      <p>Hello ${creatorName},</p>
       <p>Your QA Sign-Off document for <strong>${projectTitle}</strong> has been <strong style="color: #dc2626;">rejected</strong>.</p>
       <p>Rejected by <strong>${approverName}</strong>.</p>
       <p><strong>Comments:</strong></p>
@@ -201,20 +295,77 @@ async function sendRejectionNotification(creatorEmail, creatorName, approverName
         ${rejectionComments || 'No comments provided'}
       </div>
       ${checklistHtml}
+      ${renderSignatureBlock(approverSignature, approverName)}
       <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;" />
       <p style="color: #9ca3af; font-size: 12px;">This is an automated message from the QA Sign-Off Automation System.</p>
     </div>
   `;
     const result = await sendEmail({
         to: [creatorEmail],
+        cc: ccEmails,
         subject: `Re: [Action Required] QA Sign-Off Approval - ${projectTitle}`,
         html,
-        inReplyTo: inReplyToMessageId,
-        references: inReplyToMessageId,
+        ...buildThreadHeaders(inReplyToMessageId),
     });
     return result;
 }
-async function sendReminderEmail(approverEmail, approverName, projectTitle, signoffId, reminderCount, riskLevel) {
+async function sendResubmissionEmail(approverEmails, approverNames, creatorName, projectTitle, signoffId, originalRejectionReason, resubmissionNotes, checklistItems, documentPath, inReplyToMessageId, creatorSignature, ccEmails) {
+    const appUrl = process.env.APP_URL || 'http://localhost:3000';
+    const approvalLink = `${appUrl}/approvals/${signoffId}`;
+    const greeting = approverNames.length === 1
+        ? `Hello ${escapeHtml(approverNames[0])},`
+        : 'Hello Team,';
+    const checklistHtml = checklistItems.length > 0
+        ? `
+      <h3 style="color: #166534; margin-top: 0;">Items Addressed:</h3>
+      <ul style="margin: 0; padding-left: 20px;">
+        ${checklistItems.map(item => `<li style="margin: 5px 0;">${item}</li>`).join('')}
+      </ul>
+    `
+        : '';
+    const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+      <h2 style="color: #2563eb;">🔄 Sign-Off Document Resubmitted</h2>
+      
+      <p>${greeting}</p>
+      
+      <p><strong>${creatorName}</strong> has resubmitted the sign-off document for <strong>${projectTitle}</strong> after addressing your feedback.</p>
+      
+      <div style="background-color: #fef2f2; border-left: 4px solid #ef4444; padding: 15px; margin: 20px 0; border-radius: 4px;">
+        <h3 style="margin-top: 0; color: #991b1b; font-size: 16px;">Original Rejection Reason:</h3>
+        <p style="margin-bottom: 0; color: #7f1d1d;">${originalRejectionReason}</p>
+      </div>
+      
+      <div style="background-color: #f0fdf4; border-left: 4px solid #22c55e; padding: 15px; margin: 20px 0; border-radius: 4px;">
+        <h3 style="margin-top: 0; color: #166534; font-size: 16px;">Updates Made by ${creatorName}:</h3>
+        <p style="color: #14532d;">${resubmissionNotes || 'The document has been updated based on your feedback.'}</p>
+        ${checklistHtml}
+      </div>
+      
+      <div style="margin: 30px 0;">
+        <a href="${approvalLink}"
+           style="background-color: #2563eb; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block; font-weight: 500;">
+          Review Resubmission
+        </a>
+      </div>
+      
+      <p style="color: #6b7280; font-size: 14px;">If the button doesn't work, copy this link: ${approvalLink}</p>
+      ${renderSignatureBlock(creatorSignature, creatorName)}
+      
+      <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;" />
+      <p style="color: #9ca3af; font-size: 12px;">This is an automated email from the QA Sign-Off System.</p>
+    </div>
+  `;
+    return sendEmail({
+        to: approverEmails,
+        cc: ccEmails,
+        subject: `[Resubmitted] QA Sign-Off: ${projectTitle}`,
+        html,
+        attachments: [{ filename: `SignOff_${projectTitle}_Resubmitted.docx`, path: documentPath }],
+        ...buildThreadHeaders(inReplyToMessageId),
+    });
+}
+async function sendReminderEmail(approverEmail, approverName, projectTitle, signoffId, reminderCount, riskLevel, inReplyToMessageId, ccEmails) {
     const approvalLink = `${process.env.APP_URL || 'http://localhost:3000'}/approvals/${signoffId}`;
     const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -232,12 +383,14 @@ async function sendReminderEmail(approverEmail, approverName, projectTitle, sign
     const riskPrefix = riskLevel === 'high' ? '[HIGH RISK] ' : riskLevel === 'medium' ? '[MEDIUM RISK] ' : '';
     const result = await sendEmail({
         to: [approverEmail],
+        cc: ccEmails,
         subject: `${riskPrefix}[Reminder ${reminderCount}] QA Sign-Off Approval Pending - ${projectTitle}`,
         html,
+        ...buildThreadHeaders(inReplyToMessageId),
     });
     return result;
 }
-async function sendHighRiskEscalationEmail(creatorEmail, creatorName, approverName, approverEmail, projectTitle, signoffId, reminderCount) {
+async function sendHighRiskEscalationEmail(creatorEmail, creatorName, approverName, approverEmail, projectTitle, signoffId, reminderCount, inReplyToMessageId, ccEmails) {
     const approvalLink = `${process.env.APP_URL || 'http://localhost:3000'}/approvals/${signoffId}`;
     const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -255,7 +408,9 @@ async function sendHighRiskEscalationEmail(creatorEmail, creatorName, approverNa
   `;
     return sendEmail({
         to: [creatorEmail],
+        cc: ccEmails,
         subject: `[Escalation][High Risk] QA Sign-Off Pending - ${projectTitle}`,
         html,
+        ...buildThreadHeaders(inReplyToMessageId),
     });
 }

@@ -5,5 +5,5 @@ interface AuditEventInput {
     actorId?: string;
     metadata?: Record<string, unknown>;
 }
-export declare function logAuditEvent(input: AuditEventInput): void;
+export declare function logAuditEvent(input: AuditEventInput): Promise<void>;
 export {};

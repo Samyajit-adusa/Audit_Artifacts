@@ -30,6 +30,7 @@ function getOpenAI() {
     }
     return _openai;
 }
+const QUESTION_TYPES = ['text', 'multiselect', 'select', 'textarea'];
 // Known project PRJ IDs for reference
 const KNOWN_PROJECTS = [
     'PRJ01954 - FL Reporting Platform Industrialization',
@@ -111,19 +112,17 @@ async function generateQuestions(jiraData) {
         populatedFields.add('test_evidences');
     if (jiraData.inScopeItems)
         populatedFields.add('in_scope_items');
-    if (jiraData.linkedTestCases?.length) {
-        populatedFields.add('in_scope_items');
-        populatedFields.add('deliverables_completed');
-    }
     // Filter to only unpopulated fields
     const activeFields = resolveActiveTemplateFields();
     const missingFields = activeFields.filter(f => !populatedFields.has(f.name));
+    const autoFilledFromJira = Math.max(activeFields.length - missingFields.length, 0);
+    const modelName = process.env.COPILOT_MODEL || 'gpt-4o';
     // Use AI to generate context-aware questions
     const prompt = buildQuestionPrompt(missingFields, jiraData);
     try {
-        console.log('[AI] Calling GitHub Models API with model:', process.env.COPILOT_MODEL || 'gpt-4o');
+        console.log('[AI] Calling GitHub Models API with model:', modelName);
         const response = await getOpenAI().chat.completions.create({
-            model: process.env.COPILOT_MODEL || 'gpt-4o',
+            model: modelName,
             messages: [
                 {
                     role: 'system',
@@ -137,21 +136,131 @@ async function generateQuestions(jiraData) {
         console.log('[AI] Response received, length:', content?.length);
         if (!content) {
             console.warn('[AI] Empty response, using fallback');
-            return generateFallbackQuestions(missingFields);
+            const questions = withQuestionMeta(generateFallbackQuestions(missingFields), 'fallback', 'rule-engine', 'ai_empty_response');
+            return {
+                questions,
+                aiSummary: buildQuestionGenerationSummary(activeFields.length, autoFilledFromJira, questions),
+            };
         }
         // Extract JSON from response (may be wrapped in markdown code blocks)
         const jsonMatch = content.match(/\{[\s\S]*\}/);
         if (!jsonMatch) {
             console.warn('[AI] Could not extract JSON from response');
-            return generateFallbackQuestions(missingFields);
+            const questions = withQuestionMeta(generateFallbackQuestions(missingFields), 'fallback', 'rule-engine', 'ai_invalid_json');
+            return {
+                questions,
+                aiSummary: buildQuestionGenerationSummary(activeFields.length, autoFilledFromJira, questions),
+            };
         }
         const parsed = JSON.parse(jsonMatch[0]);
-        return parsed.questions;
+        const questions = normalizeAndCompleteQuestions(parsed.questions, missingFields, modelName);
+        return {
+            questions,
+            aiSummary: buildQuestionGenerationSummary(activeFields.length, autoFilledFromJira, questions),
+        };
     }
     catch (aiError) {
         console.error('[AI] API call failed:', aiError.message);
-        return generateFallbackQuestions(missingFields);
+        const questions = withQuestionMeta(generateFallbackQuestions(missingFields), 'fallback', 'rule-engine', 'ai_request_failed');
+        return {
+            questions,
+            aiSummary: buildQuestionGenerationSummary(activeFields.length, autoFilledFromJira, questions),
+        };
     }
+}
+function buildQuestionGenerationSummary(totalExpectedFields, autoFilledFromJira, questions) {
+    const aiGeneratedQuestions = questions.filter((question) => question.meta?.source === 'ai').length;
+    const fallbackQuestions = questions.filter((question) => question.meta?.source === 'fallback').length;
+    const deterministicQuestions = questions.filter((question) => question.meta?.source === 'deterministic').length;
+    const aiCoverageRaw = totalExpectedFields > 0
+        ? ((autoFilledFromJira + aiGeneratedQuestions) / totalExpectedFields) * 100
+        : 0;
+    return {
+        totalExpectedFields,
+        autoFilledFromJira,
+        aiGeneratedQuestions,
+        fallbackQuestions,
+        deterministicQuestions,
+        aiCoveragePercent: Math.round(aiCoverageRaw * 10) / 10,
+    };
+}
+function withQuestionMeta(questions, source, generatedBy, reason) {
+    return questions.map((question) => ({
+        ...question,
+        meta: {
+            source,
+            generatedBy,
+            reason,
+            autoFilledFrom: 'none',
+        },
+    }));
+}
+function normalizeAndCompleteQuestions(aiQuestions, missingFields, modelName) {
+    const fallbackQuestions = generateFallbackQuestions(missingFields);
+    const fallbackByField = new Map(fallbackQuestions.map((question) => [question.fieldMapping, question]));
+    const missingFieldNames = new Set(missingFields.map((field) => field.name));
+    const resolvedByField = new Map();
+    if (Array.isArray(aiQuestions)) {
+        for (const candidate of aiQuestions) {
+            if (!candidate || typeof candidate !== 'object') {
+                continue;
+            }
+            const question = candidate;
+            const fieldMapping = String(question.fieldMapping || '').trim();
+            if (!fieldMapping || !missingFieldNames.has(fieldMapping) || resolvedByField.has(fieldMapping)) {
+                continue;
+            }
+            const fallback = fallbackByField.get(fieldMapping);
+            if (!fallback) {
+                continue;
+            }
+            const rawType = String(question.type || '').trim().toLowerCase();
+            const isValidType = QUESTION_TYPES.includes(rawType);
+            const normalizedType = isValidType ? rawType : fallback.type;
+            const normalizedQuestionText = String(question.question || '').trim() || fallback.question;
+            const normalizedCategory = String(question.category || '').trim() || fallback.category;
+            const normalizedId = String(question.id || '').trim() || fallback.id;
+            const normalizedOptions = normalizedType === 'select' || normalizedType === 'multiselect'
+                ? (Array.isArray(question.options) && question.options.length > 0
+                    ? question.options.map((opt) => String(opt)).filter(Boolean)
+                    : fallback.options)
+                : undefined;
+            resolvedByField.set(fieldMapping, {
+                id: normalizedId,
+                category: normalizedCategory,
+                question: normalizedQuestionText,
+                type: normalizedType,
+                options: normalizedOptions,
+                fieldMapping,
+                required: fallback.required,
+                meta: {
+                    source: 'ai',
+                    generatedBy: modelName,
+                    reason: 'ai_generated',
+                    autoFilledFrom: 'none',
+                },
+            });
+        }
+    }
+    for (const field of missingFields) {
+        if (!resolvedByField.has(field.name)) {
+            const fallback = fallbackByField.get(field.name);
+            if (fallback) {
+                resolvedByField.set(field.name, {
+                    ...fallback,
+                    meta: {
+                        source: 'fallback',
+                        generatedBy: 'rule-engine',
+                        reason: 'missing_from_ai_payload',
+                        autoFilledFrom: 'none',
+                    },
+                });
+            }
+        }
+    }
+    return missingFields
+        .map((field) => resolvedByField.get(field.name))
+        .filter((question) => Boolean(question));
 }
 function buildQuestionPrompt(missingFields, jiraData) {
     const hasDefects = jiraData.defectMatrix && Object.values(jiraData.defectMatrix).some((severity) => Object.values(severity).some(count => count > 0));
@@ -171,7 +280,7 @@ ${KNOWN_PROJECTS.map(p => `- ${p}`).join('\n')}
 
 The following fields are ALREADY auto-populated from Jira (DO NOT ask about these):
 - Project Title, Sprint Name (from Jira project)
-- In Scope Items Tested / Project Description (from linked test cases above)
+- Project Description (from Jira context)
 - Defect Matrix (from linked defects)
 
 IMPORTANT: You MUST ask for:
@@ -374,7 +483,12 @@ function generateFallbackQuestionsFromRoute(jiraData) {
         populatedFields.add('test_evidences');
     const activeFields = resolveActiveTemplateFields();
     const missingFields = activeFields.filter(f => !populatedFields.has(f.name));
-    return generateFallbackQuestions(missingFields);
+    const autoFilledFromJira = Math.max(activeFields.length - missingFields.length, 0);
+    const questions = withQuestionMeta(generateFallbackQuestions(missingFields), 'fallback', 'rule-engine', 'route_level_fallback');
+    return {
+        questions,
+        aiSummary: buildQuestionGenerationSummary(activeFields.length, autoFilledFromJira, questions),
+    };
 }
 function toArrayString(value) {
     if (Array.isArray(value)) {

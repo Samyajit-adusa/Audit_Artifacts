@@ -42,7 +42,7 @@ const multer_1 = __importDefault(require("multer"));
 const path_1 = __importDefault(require("path"));
 const fs_1 = __importDefault(require("fs"));
 const archiver = require("archiver");
-const db_1 = require("../db");
+const db_mysql_1 = require("../db-mysql");
 const jiraService_1 = require("../services/jiraService");
 const aiService_1 = require("../services/aiService");
 const documentService_1 = require("../services/documentService");
@@ -51,6 +51,52 @@ const projectJiraMapping_1 = require("../services/projectJiraMapping");
 const riskService_1 = require("../services/riskService");
 const auditService_1 = require("../services/auditService");
 exports.signoffRouter = (0, express_1.Router)();
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/i;
+function normalizeCcEmails(value) {
+    let rawEntries = [];
+    if (Array.isArray(value)) {
+        rawEntries = value;
+    }
+    else {
+        const text = String(value || '').trim();
+        if (text.startsWith('[')) {
+            try {
+                const parsed = JSON.parse(text);
+                if (Array.isArray(parsed)) {
+                    rawEntries = parsed;
+                }
+            }
+            catch {
+                rawEntries = [];
+            }
+        }
+        if (rawEntries.length === 0 && text) {
+            rawEntries = text
+                .split(/[\n,;]+/)
+                .map((entry) => entry.trim())
+                .filter(Boolean);
+        }
+    }
+    const seen = new Set();
+    const emails = [];
+    const invalid = [];
+    for (const entry of rawEntries) {
+        const email = String(entry || '').trim().toLowerCase();
+        if (!email) {
+            continue;
+        }
+        if (!EMAIL_REGEX.test(email)) {
+            invalid.push(email);
+            continue;
+        }
+        if (seen.has(email)) {
+            continue;
+        }
+        seen.add(email);
+        emails.push(email);
+    }
+    return { emails, invalid };
+}
 function normalizeAdditionalComments(value) {
     const raw = String(value || '').trim();
     if (!raw)
@@ -71,12 +117,12 @@ function resolveRequesterId(req) {
     const headerUserId = String(req.headers['x-user-id'] || '').trim();
     return queryUserId || headerUserId;
 }
-function resolveRequester(req) {
+async function resolveRequester(req) {
     const requesterId = resolveRequesterId(req);
     if (!requesterId) {
         return null;
     }
-    const requesterResult = (0, db_1.query)('SELECT id, role FROM users WHERE id = $1', [requesterId]);
+    const requesterResult = await (0, db_mysql_1.query)('SELECT id, role FROM users WHERE id = ?', [requesterId]);
     if (requesterResult.rows.length === 0) {
         return null;
     }
@@ -86,19 +132,19 @@ function resolveRequester(req) {
         role: String(requester.role || 'qa_engineer').toLowerCase(),
     };
 }
-function canAccessSignoff(signoffId, requester) {
+async function canAccessSignoff(signoffId, requester) {
     if (!signoffId || !requester.id) {
         return false;
     }
     if (requester.role === 'admin') {
         return true;
     }
-    const signoffOwnerResult = (0, db_1.query)('SELECT created_by FROM signoff_documents WHERE id = $1', [signoffId]);
+    const signoffOwnerResult = await (0, db_mysql_1.query)('SELECT created_by FROM signoff_documents WHERE id = ?', [signoffId]);
     const ownerId = String(signoffOwnerResult.rows[0]?.created_by || '');
     if (ownerId && ownerId === requester.id) {
         return true;
     }
-    const approverResult = (0, db_1.query)('SELECT 1 FROM approvals WHERE signoff_document_id = $1 AND approver_id = $2 LIMIT 1', [signoffId, requester.id]);
+    const approverResult = await (0, db_mysql_1.query)('SELECT 1 FROM approvals WHERE signoff_document_id = ? AND approver_id = ? LIMIT 1', [signoffId, requester.id]);
     return approverResult.rows.length > 0;
 }
 // File upload storage for evidence documents
@@ -125,7 +171,7 @@ exports.signoffRouter.post('/fetch-jira', async (req, res) => {
         return res.status(400).json({ error: 'jiraStoryKeyOrUrl and projectId are required' });
     }
     try {
-        const projectResult = (0, db_1.query)('SELECT prj_id, jira_project_key FROM projects WHERE id = $1', [projectId]);
+        const projectResult = await (0, db_mysql_1.query)('SELECT prj_id, jira_project_key FROM projects WHERE id = ?', [projectId]);
         if (projectResult.rows.length === 0) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -201,15 +247,15 @@ exports.signoffRouter.get('/jira-attachment/:attachmentId/:filename?', async (re
 exports.signoffRouter.post('/generate-questions', async (req, res) => {
     const { jiraData } = req.body;
     try {
-        const questions = await (0, aiService_1.generateQuestions)(jiraData || {});
-        res.json({ questions });
+        const result = await (0, aiService_1.generateQuestions)(jiraData || {});
+        res.json(result);
     }
     catch (error) {
         console.error('Error generating AI questions, using fallback:', error.message);
         // Return fallback questions instead of failing
         const { generateFallbackQuestionsFromRoute } = await Promise.resolve().then(() => __importStar(require('../services/aiService')));
-        const fallbackQuestions = generateFallbackQuestionsFromRoute(jiraData || {});
-        res.json({ questions: fallbackQuestions });
+        const fallbackResult = generateFallbackQuestionsFromRoute(jiraData || {});
+        res.json(fallbackResult);
     }
 });
 // POST - Generate full AI draft payload for sign-off document (manual review remains in UI)
@@ -227,17 +273,27 @@ exports.signoffRouter.post('/generate-draft', async (req, res) => {
 });
 // POST - Generate sign-off document
 exports.signoffRouter.post('/generate', async (req, res) => {
-    const { projectId, userId, jiraStoryKey, jiraStoryUrl, formData, approverIds, resubmissionFromSignoffId } = req.body;
+    const { projectId, userId, jiraStoryKey, jiraStoryUrl, formData, approverIds, resubmissionFromSignoffId, ccEmails } = req.body;
     if (!projectId || !userId || !formData) {
         return res.status(400).json({ error: 'projectId, userId, and formData are required' });
     }
     try {
+        const parsedCc = normalizeCcEmails(ccEmails);
+        if (parsedCc.invalid.length > 0) {
+            return res.status(400).json({
+                error: `Invalid CC email address(es): ${parsedCc.invalid.slice(0, 5).join(', ')}`,
+            });
+        }
+        if (parsedCc.emails.length > 25) {
+            return res.status(400).json({ error: 'Too many CC addresses. Maximum allowed is 25.' });
+        }
+        let resolvedCcEmails = [...parsedCc.emails];
         // Ensure project exists
-        const existingProject = (0, db_1.query)('SELECT id, prj_id, jira_project_key FROM projects WHERE id = $1', [projectId]);
+        const existingProject = await (0, db_mysql_1.query)('SELECT id, prj_id, jira_project_key FROM projects WHERE id = ?', [projectId]);
         if (existingProject.rows.length === 0) {
             const prjId = formData.projectPrjId || `PRJ-${projectId.slice(0, 8)}`;
             console.log('[SignOff] Creating project:', projectId, 'prj_id:', prjId);
-            (0, db_1.query)(`INSERT OR IGNORE INTO projects (id, name, prj_id, description) VALUES ($1, $2, $3, $4)`, [projectId, formData.projectTitle || 'Unknown Project', prjId, formData.projectDescription || '']);
+            await (0, db_mysql_1.query)(`INSERT IGNORE INTO projects (id, name, prj_id, description) VALUES (?, ?, ?, ?)`, [projectId, formData.projectTitle || 'Unknown Project', prjId, formData.projectDescription || '']);
         }
         else if (jiraStoryKey) {
             const existingProjectData = existingProject.rows[0];
@@ -257,15 +313,21 @@ exports.signoffRouter.post('/generate', async (req, res) => {
             }
         }
         // Ensure user exists
-        const existingUser = (0, db_1.query)('SELECT id FROM users WHERE id = $1', [userId]);
+        const existingUser = await (0, db_mysql_1.query)('SELECT id FROM users WHERE id = ?', [userId]);
         if (existingUser.rows.length === 0) {
             console.log('[SignOff] Creating user:', userId);
-            (0, db_1.query)(`INSERT OR IGNORE INTO users (id, name, email, role) VALUES ($1, $2, $3, $4)`, [userId, 'Unknown User', `user-${userId.slice(0, 8)}@adusa.com`, 'creator']);
+            await (0, db_mysql_1.query)(`INSERT IGNORE INTO users (id, name, email, role) VALUES (?, ?, ?, ?)`, [userId, 'Unknown User', `user-${userId.slice(0, 8)}@adusa.com`, 'qa_engineer']);
         }
-        const creatorResult = (0, db_1.query)('SELECT email FROM users WHERE id = $1', [userId]);
-        const creatorEmail = creatorResult.rows[0]?.email;
-        const projectDefaultsResult = (0, db_1.query)('SELECT default_approvers FROM projects WHERE id = $1', [projectId]);
-        const defaultApproversRaw = projectDefaultsResult.rows[0]?.default_approvers;
+        const creatorResult = await (0, db_mysql_1.query)('SELECT name, email, email_signature FROM users WHERE id = ?', [userId]);
+        if (creatorResult.rows.length === 0) {
+            return res.status(500).json({ error: 'Failed to retrieve creator email' });
+        }
+        const creator = creatorResult.rows[0];
+        const creatorEmail = creator?.email;
+        const creatorName = creator?.name || 'QA Team';
+        const creatorSignature = creator?.email_signature || '';
+        const projectDefaultsResult = await (0, db_mysql_1.query)('SELECT default_approvers FROM projects WHERE id = ?', [projectId]);
+        const defaultApproversRaw = projectDefaultsResult.rows.length > 0 ? projectDefaultsResult.rows[0]?.default_approvers : undefined;
         let defaultApprovers = [];
         if (defaultApproversRaw) {
             try {
@@ -288,20 +350,31 @@ exports.signoffRouter.post('/generate', async (req, res) => {
         const routedApprovers = (approverIds || []).map((a) => ({ ...a }));
         let threadMessageId = '';
         if (resubmissionFromSignoffId) {
-            const sourceRows = (0, db_1.query)(`SELECT id, created_by, status
+            const sourceResult = await (0, db_mysql_1.query)(`SELECT id, created_by, status, cc_emails
          FROM signoff_documents
-         WHERE id = $1`, [resubmissionFromSignoffId]).rows;
+         WHERE id = ?`, [resubmissionFromSignoffId]);
+            const sourceRows = sourceResult.rows;
             if (sourceRows.length > 0) {
                 const source = sourceRows[0];
                 const isOwner = String(source.created_by || '') === String(userId || '');
                 const isRejected = String(source.status || '') === 'rejected';
                 if (isOwner && isRejected) {
+                    if (resolvedCcEmails.length === 0) {
+                        try {
+                            const sourceCc = normalizeCcEmails(source.cc_emails).emails;
+                            resolvedCcEmails = sourceCc;
+                        }
+                        catch {
+                            resolvedCcEmails = [];
+                        }
+                    }
                     if (routedApprovers.length === 0) {
-                        const sourceApprovers = (0, db_1.query)(`SELECT a.approver_id as id, u.name, u.email, a.position
+                        const sourceApproversResult = await (0, db_mysql_1.query)(`SELECT a.approver_id as id, u.name, u.email, a.position
                FROM approvals a
                JOIN users u ON u.id = a.approver_id
-               WHERE a.signoff_document_id = $1
-               ORDER BY a.created_at ASC`, [resubmissionFromSignoffId]).rows;
+               WHERE a.signoff_document_id = ?
+               ORDER BY a.created_at ASC`, [resubmissionFromSignoffId]);
+                        const sourceApprovers = sourceApproversResult.rows;
                         for (const approver of sourceApprovers) {
                             routedApprovers.push({
                                 id: String(approver.id || ''),
@@ -311,20 +384,22 @@ exports.signoffRouter.post('/generate', async (req, res) => {
                             });
                         }
                     }
-                    const sourceMessageRows = (0, db_1.query)(`SELECT message_id
+                    const sourceMessageResult = await (0, db_mysql_1.query)(`SELECT message_id
              FROM approvals
-             WHERE signoff_document_id = $1
+             WHERE signoff_document_id = ?
                AND message_id IS NOT NULL
                AND TRIM(message_id) <> ''
-             ORDER BY created_at ASC`, [resubmissionFromSignoffId]).rows;
+             ORDER BY created_at ASC`, [resubmissionFromSignoffId]);
+                    const sourceMessageRows = sourceMessageResult.rows;
                     threadMessageId = String(sourceMessageRows[0]?.message_id || '');
                     if (!threadMessageId) {
-                        const sourceSubmissionRows = (0, db_1.query)(`SELECT message_id
+                        const sourceSubmissionResult = await (0, db_mysql_1.query)(`SELECT message_id
                FROM submissions
-               WHERE signoff_document_id = $1
+               WHERE signoff_document_id = ?
                  AND message_id IS NOT NULL
                  AND TRIM(message_id) <> ''
-               ORDER BY created_at ASC`, [resubmissionFromSignoffId]).rows;
+               ORDER BY created_at ASC`, [resubmissionFromSignoffId]);
+                        const sourceSubmissionRows = sourceSubmissionResult.rows;
                         threadMessageId = String(sourceSubmissionRows[0]?.message_id || '');
                     }
                 }
@@ -417,18 +492,20 @@ exports.signoffRouter.post('/generate', async (req, res) => {
             additionalComments: normalizedComments,
             riskSummary,
         });
-        const signoffId = (0, db_1.generateId)();
+        const signoffId = (0, db_mysql_1.generateId)();
         // Save to database
-        const signoffResult = (0, db_1.query)(`INSERT INTO signoff_documents (
+        // const signoffResult = await query(
+        await (0, db_mysql_1.query)(`INSERT INTO signoff_documents (
         id, project_id, created_by, jira_story_key, jira_story_url, status,
         project_title, project_prj_id, project_release_name, sprint_name,
         project_description, applications_under_test, testing_phases,
         deliverables_completed, in_scope_items, out_of_scope_items,
         signoff_response, outstanding_issues, additional_comments,
         exit_criteria, defect_matrix, test_evidences, defect_summary,
-        execution_report_link, risk_level, document_path, generated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,datetime('now'))
-      RETURNING *`, [
+        execution_report_link, risk_level, cc_emails, document_path, generated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`, 
+        // RETURNING *`
+        [
             signoffId, projectId, userId, jiraStoryKey, jiraStoryUrl, 'pending_approval',
             preparedFormData.projectTitle, preparedFormData.projectPrjId, preparedFormData.projectReleaseName,
             preparedFormData.sprintName, preparedFormData.projectDescription, JSON.stringify(preparedFormData.applicationsUnderTest || []),
@@ -437,8 +514,10 @@ exports.signoffRouter.post('/generate', async (req, res) => {
             preparedFormData.outstandingIssues, normalizedComments,
             JSON.stringify(preparedFormData.exitCriteria || []), JSON.stringify(preparedFormData.defectMatrix || {}),
             preparedFormData.testEvidences, preparedFormData.defectSummary, preparedFormData.executionReportLink, risk.level,
+            JSON.stringify(resolvedCcEmails),
             documentPath
         ]);
+        const signoffResult = await (0, db_mysql_1.query)(`SELECT * FROM signoff_documents WHERE id = ?`, [signoffId]);
         const signoffDoc = signoffResult.rows[0];
         (0, auditService_1.logAuditEvent)({
             eventType: 'signoff.generated',
@@ -448,6 +527,7 @@ exports.signoffRouter.post('/generate', async (req, res) => {
             metadata: {
                 projectId,
                 riskLevel: risk.level,
+                ccCount: resolvedCcEmails.length,
                 approverCount: routedApprovers.length,
                 jiraStoryKey: jiraStoryKey || null,
                 narrativeCompactionWithAI: refinedNarratives.usedAI,
@@ -461,23 +541,30 @@ exports.signoffRouter.post('/generate', async (req, res) => {
             for (const approver of routedApprovers) {
                 console.log('[SignOff] Processing approver:', JSON.stringify(approver));
                 // Ensure approver exists in users table
-                const approverId = approver.id || (0, db_1.generateId)();
+                const approverId = approver.id || (0, db_mysql_1.generateId)();
                 const approverEmail = approver.email || `${approver.name.replace(/\s/g, '.')}@adusa.com`;
                 // Try to find by id first, then by email
-                let existing = (0, db_1.query)('SELECT id FROM users WHERE id = $1', [approverId]);
+                let existing = await (0, db_mysql_1.query)('SELECT id FROM users WHERE id = ?', [approverId]);
                 if (existing.rows.length === 0) {
-                    existing = (0, db_1.query)('SELECT id FROM users WHERE email = $1', [approverEmail]);
+                    existing = await (0, db_mysql_1.query)('SELECT id FROM users WHERE email = ?', [approverEmail]);
                 }
                 if (existing.rows.length === 0) {
                     console.log('[SignOff] Inserting new user with id:', approverId, 'email:', approverEmail);
-                    (0, db_1.query)(`INSERT INTO users (id, name, email, role) VALUES ($1, $2, $3, $4)`, [approverId, approver.name, approverEmail, approver.position || 'approver']);
+                    await (0, db_mysql_1.query)(`INSERT INTO users (id, name, email, role) VALUES (?, ?, ?, ?)`, [approverId, approver.name, approverEmail, 'approver']);
                     approver.id = approverId;
                 }
                 else {
                     approver.id = existing.rows[0].id;
+                    // If the selected approver already exists but is not approver/admin,
+                    // promote to approver so they can access approver/admin dashboards.
+                    const roleResult = await (0, db_mysql_1.query)('SELECT role FROM users WHERE id = ?', [approver.id]);
+                    const existingRole = String(roleResult.rows[0]?.role || '').toLowerCase();
+                    if (existingRole !== 'approver' && existingRole !== 'admin') {
+                        await (0, db_mysql_1.query)('UPDATE users SET role = ? WHERE id = ?', ['approver', approver.id]);
+                    }
                 }
-                const approvalId = (0, db_1.generateId)();
-                (0, db_1.query)(`INSERT INTO approvals (id, signoff_document_id, approver_id, position) VALUES ($1, $2, $3, $4)`, [approvalId, signoffDoc.id, approver.id, approver.position]);
+                const approvalId = (0, db_mysql_1.generateId)();
+                await (0, db_mysql_1.query)(`INSERT INTO approvals (id, signoff_document_id, approver_id, position) VALUES (?, ?, ?, ?)`, [approvalId, signoffDoc.id, approver.id, approver.position]);
                 approverEmails.push(approverEmail);
                 approverNames.push(approver.name);
                 approverData.push({
@@ -488,58 +575,124 @@ exports.signoffRouter.post('/generate', async (req, res) => {
                 });
             }
             // Always persist submission rows first so UI tracking does not depend on SMTP success.
-            const submissionByEmail = new Map();
+            const submissionIds = [];
             for (const approver of approverData) {
-                const submissionId = (0, db_1.generateId)();
-                (0, db_1.query)(`INSERT INTO submissions (
+                const submissionId = (0, db_mysql_1.generateId)();
+                await (0, db_mysql_1.query)(`INSERT INTO submissions (
             id, signoff_document_id, user_id, sent_to_email, sent_to_name,
-            document_path, message_id, status
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [
+            document_path, sent_date, message_id, status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
                     submissionId,
                     signoffDoc.id,
                     userId,
                     approver.email,
                     approver.name,
                     documentPath,
+                    null,
                     '',
                     'pending'
                 ]);
-                submissionByEmail.set(approver.email.trim().toLowerCase(), submissionId);
+                submissionIds.push(submissionId);
             }
-            // Send emails asynchronously so generation is not blocked by SMTP retry latency.
-            for (const approver of approverData) {
+            // Fetch rejection details if this is a resubmission
+            let rejectionDetails = null;
+            if (resubmissionFromSignoffId) {
+                try {
+                    const rejectionResult = await (0, db_mysql_1.query)(`SELECT a.comments, a.rejection_summary, a.rejection_category, a.rejection_severity,
+                    a.rejection_checklist, u.name as approver_name
+             FROM approvals a
+             JOIN users u ON a.approver_id = u.id
+             WHERE a.signoff_document_id = ? AND a.status = 'rejected'
+             ORDER BY a.approved_at DESC
+             LIMIT 1`, [resubmissionFromSignoffId]);
+                    if (rejectionResult.rows.length > 0) {
+                        const row = rejectionResult.rows[0];
+                        const checklist = row.rejection_checklist ? JSON.parse(row.rejection_checklist) : [];
+                        const comments = String(row.comments || '').trim();
+                        const summary = String(row.rejection_summary || '').trim();
+                        rejectionDetails = {
+                            comments,
+                            summary,
+                            category: String(row.rejection_category || ''),
+                            severity: String(row.rejection_severity || ''),
+                            checklist: checklist.map((item) => item.text),
+                            approverName: String(row.approver_name || ''),
+                        };
+                    }
+                }
+                catch (error) {
+                    console.error('[SignOff] Error fetching rejection details:', error);
+                }
+            }
+            // For resubmissions, always send the resubmission template and include rejection reason block.
+            const effectiveRejectionDetails = resubmissionFromSignoffId
+                ? (rejectionDetails || {
+                    comments: 'No rejection comments were captured in the original decision.',
+                    summary: '',
+                    category: '',
+                    severity: '',
+                    checklist: [],
+                    approverName: '',
+                })
+                : null;
+            // Send exactly one chain email per sign-off:
+            // first approver in To, remaining approvers in CC, then custom CC list.
+            if (approverData.length > 0) {
+                const toApproverEmails = approverData.map((a) => a.email);
+                const toApproverNames = approverData.map((a) => a.name);
+                const creatorCc = creatorEmail ? [creatorEmail] : [];
+                const chainCcEmails = [...creatorCc, ...resolvedCcEmails];
                 void (async () => {
                     try {
-                        const emailResult = await (0, emailService_1.sendApprovalRequest)([approver.email], [approver.name], formData.projectTitle, documentPath, signoffDoc.id, creatorEmail, risk.level, threadMessageId || undefined);
-                        console.log('[SignOff] Email sent to approver:', approver.email, 'messageId:', emailResult.messageId);
+                        let emailResult;
+                        if (resubmissionFromSignoffId) {
+                            const reasonParts = [
+                                effectiveRejectionDetails?.summary ? `Summary: ${effectiveRejectionDetails.summary}` : '',
+                                effectiveRejectionDetails?.comments ? `Comments: ${effectiveRejectionDetails.comments}` : '',
+                                effectiveRejectionDetails?.category ? `Category: ${effectiveRejectionDetails.category}` : '',
+                                effectiveRejectionDetails?.severity ? `Severity: ${effectiveRejectionDetails.severity}` : '',
+                            ].filter(Boolean);
+                            emailResult = await (0, emailService_1.sendResubmissionEmail)(toApproverEmails, toApproverNames, creatorName, formData.projectTitle, signoffDoc.id, reasonParts.length > 0
+                                ? reasonParts.join(' | ')
+                                : 'No rejection reason was available from the previous decision.', formData.resubmissionNotes || 'Updates have been made to address the rejection feedback.', effectiveRejectionDetails?.checklist || [], documentPath, threadMessageId || undefined, creatorSignature, chainCcEmails);
+                        }
+                        else {
+                            emailResult = await (0, emailService_1.sendApprovalRequest)(toApproverEmails, toApproverNames, formData.projectTitle, documentPath, signoffDoc.id, creatorEmail, risk.level, threadMessageId || undefined, creatorSignature, chainCcEmails);
+                        }
+                        console.log('[SignOff] Approval chain email sent. toApprovers:', toApproverEmails.join(', '), 'ccChain:', chainCcEmails.join(', '), 'messageId:', emailResult.messageId);
                         (0, auditService_1.logAuditEvent)({
-                            eventType: 'signoff.approval-request-sent',
+                            eventType: resubmissionFromSignoffId ? 'signoff.resubmission-sent' : 'signoff.approval-request-sent',
                             entityType: 'signoff_document',
                             entityId: String(signoffDoc.id),
                             actorId: userId,
                             metadata: {
-                                approverEmail: approver.email,
+                                toApproverEmails,
+                                ccEmails: chainCcEmails,
                                 messageId: emailResult.messageId,
                                 riskLevel: risk.level,
+                                isResubmission: !!resubmissionFromSignoffId,
                             },
                         });
-                        const submissionId = submissionByEmail.get(approver.email.trim().toLowerCase()) || '';
-                        if (submissionId) {
-                            (0, db_1.query)(`UPDATE submissions SET message_id = $1 WHERE id = $2`, [emailResult.messageId, submissionId]);
+                        for (const submissionId of submissionIds) {
+                            await (0, db_mysql_1.query)(`UPDATE submissions SET message_id = ?, sent_date = CURRENT_TIMESTAMP WHERE id = ?`, [emailResult.messageId, submissionId]);
                         }
-                        // Update approval record with message ID for threading
-                        (0, db_1.query)(`UPDATE approvals SET message_id = $1, in_reply_to_message_id = $2
-               WHERE signoff_document_id = $3 AND approver_id = $4`, [emailResult.messageId, threadMessageId || null, signoffDoc.id, approver.id]);
+                        await (0, db_mysql_1.query)(`UPDATE signoff_documents
+               SET thread_message_id = ?
+               WHERE id = ?`, [emailResult.messageId, signoffDoc.id]);
+                        await (0, db_mysql_1.query)(`UPDATE approvals
+               SET message_id = ?, in_reply_to_message_id = ?
+               WHERE signoff_document_id = ?`, [emailResult.messageId, threadMessageId || null, signoffDoc.id]);
                     }
                     catch (emailErr) {
-                        console.warn('[SignOff] Email sending failed for approver (non-fatal):', approver.email, emailErr.message);
+                        console.warn('[SignOff] Approval chain email send failed (non-fatal):', emailErr.message);
                         (0, auditService_1.logAuditEvent)({
                             eventType: 'signoff.approval-request-email-failed',
                             entityType: 'signoff_document',
                             entityId: String(signoffDoc.id),
                             actorId: userId,
                             metadata: {
-                                approverEmail: approver.email,
+                                toApproverEmails,
+                                ccEmails: chainCcEmails,
                                 error: emailErr.message,
                                 riskLevel: risk.level,
                             },
@@ -551,22 +704,26 @@ exports.signoffRouter.post('/generate', async (req, res) => {
         res.status(201).json({
             signoff: signoffDoc,
             documentPath,
-            message: 'Sign-off document generated and sent to approvers successfully',
+            message: routedApprovers.length > 0
+                ? 'Sign-off document generated. Sending to approvers...'
+                : 'Sign-off document generated successfully.',
         });
     }
     catch (error) {
-        console.error('Error generating sign-off:', error);
-        res.status(500).json({ error: 'Failed to generate sign-off document' });
+        const errorMsg = error instanceof Error ? error.message : 'Unknown error';
+        const errorStack = error instanceof Error ? error.stack : '';
+        console.error('[SignOff] Error generating sign-off:', errorMsg, errorStack);
+        res.status(500).json({ error: `Failed to generate sign-off document: ${errorMsg}` });
     }
 });
 // GET - Audit history for a sign-off document
 exports.signoffRouter.get('/history/:signoffId', async (req, res) => {
     try {
         const { signoffId } = req.params;
-        const result = (0, db_1.query)(`SELECT ae.*, u.name as actor_name, u.email as actor_email
+        const result = await (0, db_mysql_1.query)(`SELECT ae.*, u.name as actor_name, u.email as actor_email
        FROM audit_events ae
        LEFT JOIN users u ON ae.actor_id = u.id
-       WHERE ae.entity_type = 'signoff_document' AND ae.entity_id = $1
+       WHERE ae.entity_type = 'signoff_document' AND ae.entity_id = ?
        ORDER BY ae.created_at DESC`, [signoffId]);
         const rows = result.rows.map((row) => {
             const metadataRaw = row.metadata || '{}';
@@ -590,22 +747,25 @@ exports.signoffRouter.get('/history/:signoffId', async (req, res) => {
 exports.signoffRouter.get('/traceability/:signoffId', async (req, res) => {
     try {
         const { signoffId } = req.params;
-        const signoffResult = (0, db_1.query)(`SELECT sd.*, u.name as creator_name
+        const signoffResult = await (0, db_mysql_1.query)(`SELECT sd.*, u.name as creator_name
        FROM signoff_documents sd
        JOIN users u ON sd.created_by = u.id
-       WHERE sd.id = $1`, [signoffId]);
+       WHERE sd.id = ?`, [signoffId]);
         if (signoffResult.rows.length === 0) {
             return res.status(404).json({ error: 'Sign-off document not found' });
         }
         const signoff = signoffResult.rows[0];
-        const approvals = (0, db_1.query)(`SELECT id, approver_id, position, status, comments,
+        const approvalsResult = await (0, db_mysql_1.query)(`SELECT id, approver_id, position, status, comments,
               rejection_category, rejection_severity, rejection_checklist
        FROM approvals
-       WHERE signoff_document_id = $1`, [signoffId]).rows;
-        const submissions = (0, db_1.query)(`SELECT id, status, sent_date, approval_date FROM submissions WHERE signoff_document_id = $1`, [signoffId]).rows;
-        const auditEvents = (0, db_1.query)(`SELECT event_type, created_at FROM audit_events
-       WHERE entity_type = 'signoff_document' AND entity_id = $1
-       ORDER BY created_at ASC`, [signoffId]).rows;
+       WHERE signoff_document_id = ?`, [signoffId]);
+        const approvals = approvalsResult.rows;
+        const submissionsResult = await (0, db_mysql_1.query)(`SELECT id, status, sent_date, approval_date FROM submissions WHERE signoff_document_id = ?`, [signoffId]);
+        const submissions = submissionsResult.rows;
+        const auditEventsResult = await (0, db_mysql_1.query)(`SELECT event_type, created_at FROM audit_events
+       WHERE entity_type = 'signoff_document' AND entity_id = ?
+       ORDER BY created_at ASC`, [signoffId]);
+        const auditEvents = auditEventsResult.rows;
         const hasRejected = approvals.some((a) => String(a.status) === 'rejected');
         const highRisk = String(signoff.risk_level || 'low').toLowerCase() === 'high';
         const poCount = approvals.filter((a) => String(a.position || '').toLowerCase().includes('product owner')).length;
@@ -710,7 +870,7 @@ exports.signoffRouter.get('/traceability/:signoffId', async (req, res) => {
 exports.signoffRouter.get('/', async (req, res) => {
     const { projectId, approverId } = req.query;
     try {
-        const requester = resolveRequester(req);
+        const requester = await resolveRequester(req);
         if (!requester) {
             return res.status(401).json({ error: 'userId is required' });
         }
@@ -742,7 +902,7 @@ exports.signoffRouter.get('/', async (req, res) => {
         }
         sql += ' WHERE ' + conditions.join(' AND ');
         sql += ' ORDER BY sd.created_at DESC';
-        const result = (0, db_1.query)(sql, params);
+        const result = await (0, db_mysql_1.query)(sql, params);
         res.json(result.rows);
     }
     catch (error) {
@@ -755,9 +915,9 @@ exports.signoffRouter.get('/resubmission-context/:signoffId', async (req, res) =
     try {
         const { signoffId } = req.params;
         const userId = String(req.query.userId || '');
-        const sourceResult = (0, db_1.query)(`SELECT id, created_by, status
+        const sourceResult = await (0, db_mysql_1.query)(`SELECT id, created_by, status
        FROM signoff_documents
-       WHERE id = $1`, [signoffId]);
+       WHERE id = ?`, [signoffId]);
         if (sourceResult.rows.length === 0) {
             return res.status(404).json({ error: 'Source sign-off not found' });
         }
@@ -765,25 +925,28 @@ exports.signoffRouter.get('/resubmission-context/:signoffId', async (req, res) =
         if (userId && source.created_by && String(source.created_by) !== userId) {
             return res.status(403).json({ error: 'Not allowed to access this resubmission context' });
         }
-        const approvers = (0, db_1.query)(`SELECT a.approver_id as id, u.name, u.email, a.position
+        const approversResult = await (0, db_mysql_1.query)(`SELECT a.approver_id as id, u.name, u.email, a.position
        FROM approvals a
        JOIN users u ON u.id = a.approver_id
-       WHERE a.signoff_document_id = $1
-       ORDER BY a.created_at ASC`, [signoffId]).rows;
-        const messageRows = (0, db_1.query)(`SELECT message_id
+       WHERE a.signoff_document_id = ?
+       ORDER BY a.created_at ASC`, [signoffId]);
+        const approvers = approversResult.rows;
+        const messageResult = await (0, db_mysql_1.query)(`SELECT message_id
        FROM approvals
-       WHERE signoff_document_id = $1
+       WHERE signoff_document_id = ?
          AND message_id IS NOT NULL
          AND TRIM(message_id) <> ''
-       ORDER BY created_at ASC`, [signoffId]).rows;
+       ORDER BY created_at ASC`, [signoffId]);
+        const messageRows = messageResult.rows;
         let threadMessageId = String(messageRows[0]?.message_id || '');
         if (!threadMessageId) {
-            const submissionRows = (0, db_1.query)(`SELECT message_id
+            const submissionResult = await (0, db_mysql_1.query)(`SELECT message_id
          FROM submissions
-         WHERE signoff_document_id = $1
+         WHERE signoff_document_id = ?
            AND message_id IS NOT NULL
            AND TRIM(message_id) <> ''
-         ORDER BY created_at ASC`, [signoffId]).rows;
+         ORDER BY created_at ASC`, [signoffId]);
+            const submissionRows = submissionResult.rows;
             threadMessageId = String(submissionRows[0]?.message_id || '');
         }
         res.json({
@@ -800,14 +963,14 @@ exports.signoffRouter.get('/resubmission-context/:signoffId', async (req, res) =
 // GET - Single sign-off with approvals
 exports.signoffRouter.get('/:id', async (req, res) => {
     try {
-        const signoffResult = (0, db_1.query)(`SELECT sd.*, p.name as project_name FROM signoff_documents sd 
-       JOIN projects p ON sd.project_id = p.id WHERE sd.id = $1`, [req.params.id]);
+        const signoffResult = await (0, db_mysql_1.query)(`SELECT sd.*, p.name as project_name FROM signoff_documents sd 
+       JOIN projects p ON sd.project_id = p.id WHERE sd.id = ?`, [req.params.id]);
         if (signoffResult.rows.length === 0) {
             return res.status(404).json({ error: 'Sign-off document not found' });
         }
-        const approvalsResult = (0, db_1.query)(`SELECT a.*, u.name as approver_name, u.email as approver_email 
+        const approvalsResult = await (0, db_mysql_1.query)(`SELECT a.*, u.name as approver_name, u.email as approver_email 
        FROM approvals a JOIN users u ON a.approver_id = u.id 
-       WHERE a.signoff_document_id = $1 ORDER BY a.created_at`, [req.params.id]);
+       WHERE a.signoff_document_id = ? ORDER BY a.created_at`, [req.params.id]);
         res.json({
             ...signoffResult.rows[0],
             approvals: approvalsResult.rows,
@@ -823,14 +986,14 @@ exports.signoffRouter.delete('/:id', async (req, res) => {
     try {
         const { id } = req.params;
         // Check if document exists
-        const existing = (0, db_1.query)('SELECT id, created_by FROM signoff_documents WHERE id = $1', [id]);
+        const existing = await (0, db_mysql_1.query)('SELECT id, created_by FROM signoff_documents WHERE id = ?', [id]);
         if (existing.rows.length === 0) {
             return res.status(404).json({ error: 'Sign-off document not found' });
         }
         // Soft-delete behavior for tracker only: keep approvals/submissions/dashboard visibility intact.
-        (0, db_1.query)(`UPDATE signoff_documents
-       SET hidden_in_tracker = 1, updated_at = datetime('now')
-       WHERE id = $1`, [id]);
+        await (0, db_mysql_1.query)(`UPDATE signoff_documents
+       SET hidden_in_tracker = 1, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ?`, [id]);
         const actorId = String(existing.rows[0].created_by || '');
         (0, auditService_1.logAuditEvent)({
             eventType: 'signoff.hidden-from-tracker',
@@ -851,8 +1014,11 @@ exports.signoffRouter.delete('/:id', async (req, res) => {
 // GET - List user's submissions (sent sign-offs with approval status)
 exports.signoffRouter.get('/submissions/my/:userId', async (req, res) => {
     try {
-        const { userId } = req.params;
+        const { userId: urlUserId } = req.params;
         const { status } = req.query;
+        // Respect x-user-id header (switched user context) over URL parameter
+        const headerUserId = String(req.headers['x-user-id'] || '').trim();
+        const resolvedUserId = headerUserId || urlUserId;
         let sql = `
       SELECT 
         s.id, s.signoff_document_id, s.sent_to_name, s.sent_to_email, 
@@ -861,11 +1027,11 @@ exports.signoffRouter.get('/submissions/my/:userId', async (req, res) => {
       FROM submissions s
       JOIN signoff_documents sd ON s.signoff_document_id = sd.id
       JOIN projects p ON sd.project_id = p.id
-      WHERE s.user_id = $1
+      WHERE s.user_id = ?
     `;
-        const params = [userId];
+        const params = [resolvedUserId];
         sql += ' ORDER BY s.sent_date DESC';
-        const result = (0, db_1.query)(sql, params);
+        const result = await (0, db_mysql_1.query)(sql, params);
         const rows = result.rows;
         // If a submission was later approved for the same story/project, suppress older rejected rows
         // so the user does not keep seeing stale rejection entries after successful resubmission.
@@ -897,11 +1063,11 @@ exports.signoffRouter.get('/submissions/my/:userId', async (req, res) => {
 exports.signoffRouter.get('/document/:signoffId/download', async (req, res) => {
     try {
         const { signoffId } = req.params;
-        const requester = resolveRequester(req);
+        const requester = await resolveRequester(req);
         if (!requester) {
             return res.status(401).json({ error: 'userId is required' });
         }
-        if (!canAccessSignoff(signoffId, requester)) {
+        if (!(await canAccessSignoff(signoffId, requester))) {
             (0, auditService_1.logAuditEvent)({
                 eventType: 'signoff.document-download-denied',
                 entityType: 'signoff_document',
@@ -913,7 +1079,7 @@ exports.signoffRouter.get('/document/:signoffId/download', async (req, res) => {
             });
             return res.status(403).json({ error: 'Not authorized to download this document' });
         }
-        const result = (0, db_1.query)(`SELECT document_path, project_title FROM signoff_documents WHERE id = $1`, [signoffId]);
+        const result = await (0, db_mysql_1.query)(`SELECT document_path, project_title FROM signoff_documents WHERE id = ?`, [signoffId]);
         if (result.rows.length === 0) {
             return res.status(404).json({ error: 'Sign-off document not found' });
         }
@@ -946,11 +1112,11 @@ exports.signoffRouter.get('/document/:signoffId/download', async (req, res) => {
 exports.signoffRouter.get('/document/:signoffId/evidence-bundle', async (req, res) => {
     try {
         const { signoffId } = req.params;
-        const requester = resolveRequester(req);
+        const requester = await resolveRequester(req);
         if (!requester) {
             return res.status(401).json({ error: 'userId is required' });
         }
-        if (!canAccessSignoff(signoffId, requester)) {
+        if (!(await canAccessSignoff(signoffId, requester))) {
             (0, auditService_1.logAuditEvent)({
                 eventType: 'signoff.evidence-bundle-download-denied',
                 entityType: 'signoff_document',
@@ -962,11 +1128,11 @@ exports.signoffRouter.get('/document/:signoffId/evidence-bundle', async (req, re
             });
             return res.status(403).json({ error: 'Not authorized to export this evidence bundle' });
         }
-        const signoffResult = (0, db_1.query)(`SELECT sd.*, p.name as project_name, u.name as creator_name, u.email as creator_email
+        const signoffResult = await (0, db_mysql_1.query)(`SELECT sd.*, p.name as project_name, u.name as creator_name, u.email as creator_email
        FROM signoff_documents sd
        JOIN projects p ON sd.project_id = p.id
        JOIN users u ON sd.created_by = u.id
-       WHERE sd.id = $1`, [signoffId]);
+       WHERE sd.id = ?`, [signoffId]);
         if (signoffResult.rows.length === 0) {
             return res.status(404).json({ error: 'Sign-off document not found' });
         }
@@ -1000,14 +1166,14 @@ exports.signoffRouter.get('/document/:signoffId/evidence-bundle', async (req, re
                 addIfExists(path_1.default.join(docDir, sibling));
             }
         }
-        const approvalsResult = (0, db_1.query)(`SELECT id, approver_id, position, status, approved_at, comments,
+        const approvalsResult = await (0, db_mysql_1.query)(`SELECT id, approver_id, position, status, approved_at, comments,
               rejection_category, rejection_severity, rejection_tags, rejection_summary,
               rejection_checklist, reminder_count, last_reminder_at, created_at
        FROM approvals
-       WHERE signoff_document_id = $1
+       WHERE signoff_document_id = ?
        ORDER BY created_at ASC`, [signoffId]);
-        const auditResult = (0, db_1.query)(`SELECT * FROM audit_events
-       WHERE entity_type = 'signoff_document' AND entity_id = $1
+        const auditResult = await (0, db_mysql_1.query)(`SELECT * FROM audit_events
+       WHERE entity_type = 'signoff_document' AND entity_id = ?
        ORDER BY created_at ASC`, [signoffId]);
         const bundleName = `EvidenceBundle_${String(signoff.project_title || 'signoff').replace(/[^a-zA-Z0-9_-]/g, '_')}_${signoffId}.zip`;
         res.setHeader('Content-Type', 'application/zip');

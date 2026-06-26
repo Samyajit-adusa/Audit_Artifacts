@@ -32,6 +32,21 @@ interface Question {
   options?: string[]
   fieldMapping: string
   required: boolean
+  meta?: {
+    source: 'ai' | 'fallback' | 'deterministic'
+    generatedBy: string
+    reason: string
+    autoFilledFrom: 'none' | 'jira'
+  }
+}
+
+interface QuestionGenerationSummary {
+  totalExpectedFields: number
+  autoFilledFromJira: number
+  aiGeneratedQuestions: number
+  fallbackQuestions: number
+  deterministicQuestions: number
+  aiCoveragePercent: number
 }
 
 interface Approver {
@@ -69,6 +84,7 @@ export default function SignOffWizard() {
   const [jiraError, setJiraError] = useState('')
   const [fetchedStories, setFetchedStories] = useState<JiraData[]>([])
   const [questions, setQuestions] = useState<Question[]>([])
+  const [questionSummary, setQuestionSummary] = useState<QuestionGenerationSummary | null>(null)
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({})
   const [selectedApprovers, setSelectedApprovers] = useState<Approver[]>([])
   const [generating, setGenerating] = useState(false)
@@ -230,10 +246,13 @@ export default function SignOffWizard() {
         jiraData: jData || jiraData || {},
       })
       const nextQuestions: Question[] = response.data.questions || []
+      const nextSummary = response.data.aiSummary as QuestionGenerationSummary | undefined
       setQuestions(nextQuestions)
+      setQuestionSummary(nextSummary || null)
       return nextQuestions
     } catch (error) {
       console.error('Failed to generate questions:', error)
+      setQuestionSummary(null)
       return []
     }
   }
@@ -577,6 +596,42 @@ export default function SignOffWizard() {
               AI has identified the following fields that need your input (other fields were auto-populated from Jira).
             </p>
 
+            {questionSummary && (
+              <section className="rounded-2xl border border-cyan-200 bg-cyan-50/60 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div className="inline-flex items-center gap-2 text-cyan-900">
+                    <Sparkles className="w-4 h-4" />
+                    <h3 className="text-sm font-bold uppercase tracking-wide">AI Contribution</h3>
+                  </div>
+                  <span className="inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold bg-cyan-700 text-white">
+                    {questionSummary.aiCoveragePercent}% coverage
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-sm">
+                  <div className="rounded-xl border border-cyan-100 bg-white px-3 py-2">
+                    <p className="text-slate-500">Expected fields</p>
+                    <p className="font-semibold text-slate-900">{questionSummary.totalExpectedFields}</p>
+                  </div>
+                  <div className="rounded-xl border border-cyan-100 bg-white px-3 py-2">
+                    <p className="text-slate-500">Auto-filled from Jira</p>
+                    <p className="font-semibold text-slate-900">{questionSummary.autoFilledFromJira}</p>
+                  </div>
+                  <div className="rounded-xl border border-cyan-100 bg-white px-3 py-2">
+                    <p className="text-slate-500">AI-generated questions</p>
+                    <p className="font-semibold text-slate-900">{questionSummary.aiGeneratedQuestions}</p>
+                  </div>
+                  <div className="rounded-xl border border-cyan-100 bg-white px-3 py-2">
+                    <p className="text-slate-500">Fallback questions</p>
+                    <p className="font-semibold text-slate-900">{questionSummary.fallbackQuestions}</p>
+                  </div>
+                  <div className="rounded-xl border border-cyan-100 bg-white px-3 py-2">
+                    <p className="text-slate-500">Deterministic questions</p>
+                    <p className="font-semibold text-slate-900">{questionSummary.deterministicQuestions}</p>
+                  </div>
+                </div>
+              </section>
+            )}
+
             <div className="grid grid-cols-1 xl:grid-cols-[1.45fr,0.75fr] gap-6">
               <div className="space-y-5">
                 {Object.entries(questionGroups).map(([category, groupedQuestions]) => {
@@ -606,7 +661,25 @@ export default function SignOffWizard() {
                             }`}
                           >
                             <label className="block text-sm font-semibold text-slate-700 mb-1.5">
-                              {q.question} {q.required && <span className="text-red-500">*</span>}
+                              <span className="inline-flex flex-wrap items-center gap-2">
+                                <span>{q.question} {q.required && <span className="text-red-500">*</span>}</span>
+                                <span
+                                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                    q.meta?.source === 'ai'
+                                      ? 'bg-cyan-700/10 text-cyan-700'
+                                      : q.meta?.source === 'fallback'
+                                      ? 'bg-amber-100 text-amber-700'
+                                      : 'bg-slate-100 text-slate-600'
+                                  }`}
+                                  title={q.meta?.reason || 'Question source unavailable'}
+                                >
+                                  {q.meta?.source === 'ai'
+                                    ? 'AI-generated'
+                                    : q.meta?.source === 'fallback'
+                                    ? 'Rule fallback'
+                                    : 'Rule-based'}
+                                </span>
+                              </span>
                             </label>
 
                             {/* Special handling for document_owner field */}
