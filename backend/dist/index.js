@@ -47,20 +47,21 @@ const users_1 = require("./routes/users");
 const reminderJob_1 = require("./jobs/reminderJob");
 const db_mysql_1 = require("./db-mysql");
 const path_1 = __importDefault(require("path"));
+const logger_1 = require("./services/logger");
 dotenv_1.default.config({ path: path_1.default.resolve(__dirname, '..', '..', '.env') });
 // Initialize MySQL database and schema
 (0, db_mysql_1.initializeDatabase)()
     .then(() => {
-    console.log('Database initialized (MySQL)');
+    logger_1.logger.info('Database initialized (MySQL)');
 })
     .catch(async (err) => {
-    console.error('Failed to initialize database:', err);
+    logger_1.logger.error('Failed to initialize database', err);
     try {
         const { closeDatabase } = await Promise.resolve().then(() => __importStar(require('./db-mysql')));
         await closeDatabase();
     }
     catch (closeErr) {
-        console.error('Error closing database on init failure:', closeErr);
+        logger_1.logger.error('Error closing database on init failure', closeErr);
     }
     process.exit(1);
 });
@@ -69,6 +70,28 @@ const PORT = process.env.PORT || 3001;
 // Middleware
 app.use((0, cors_1.default)());
 app.use(express_1.default.json());
+app.use((req, res, next) => {
+    const start = Date.now();
+    const requestId = String(req.headers['x-request-id'] || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    res.setHeader('x-request-id', requestId);
+    req.requestId = requestId;
+    logger_1.logger.debug('Incoming request', {
+        requestId,
+        method: req.method,
+        path: req.originalUrl,
+        query: req.query,
+    });
+    res.on('finish', () => {
+        logger_1.logger.debug('Request completed', {
+            requestId,
+            method: req.method,
+            path: req.originalUrl,
+            statusCode: res.statusCode,
+            durationMs: Date.now() - start,
+        });
+    });
+    next();
+});
 // Health check
 app.get('/health', (_req, res) => {
     res.json({ status: 'ok', timestamp: new Date().toISOString() });
@@ -95,7 +118,13 @@ app.get('/api/users/me', async (req, res) => {
         res.json({ ...user, is_approver: isApprover });
     }
     catch (error) {
-        console.error('Error fetching user:', error);
+        logger_1.logger.error('Error fetching user', {
+            route: '/api/users/me',
+            method: 'GET',
+            query: req.query,
+            headers: { 'x-user-id': req.headers['x-user-id'] },
+            error,
+        });
         res.status(500).json({ error: 'Internal server error' });
     }
 });
@@ -106,12 +135,15 @@ app.use('/api/approvals', approvals_1.approvalsRouter);
 app.use('/api/users', users_1.usersRouter);
 // Scheduled reminder job - runs every hour
 node_cron_1.default.schedule('0 * * * *', async () => {
-    console.log('[Reminder Job] Running approval reminder check...');
+    logger_1.logger.info('[Reminder Job] Running approval reminder check...');
     await (0, reminderJob_1.runReminderJob)();
 });
 // Start server
 app.listen(PORT, () => {
-    console.log(`Server running on port ${PORT}`);
+    logger_1.logger.info(`Server running on port ${PORT}`, {
+        logLevel: logger_1.logger.level,
+        verboseErrors: logger_1.logger.verboseErrors,
+    });
 });
 // Graceful shutdown
 process.on('SIGTERM', async () => {
@@ -120,8 +152,14 @@ process.on('SIGTERM', async () => {
         await closeDatabase();
     }
     catch (error) {
-        console.error('Error during graceful shutdown:', error);
+        logger_1.logger.error('Error during graceful shutdown', error);
     }
     process.exit(0);
+});
+process.on('unhandledRejection', (reason) => {
+    logger_1.logger.error('Unhandled promise rejection', { reason });
+});
+process.on('uncaughtException', (error) => {
+    logger_1.logger.error('Uncaught exception', error);
 });
 exports.default = app;

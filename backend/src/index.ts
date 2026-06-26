@@ -9,21 +9,22 @@ import { usersRouter } from './routes/users';
 import { runReminderJob } from './jobs/reminderJob';
 import { initializeDatabase, db, query } from './db-mysql';
 import path from 'path';
+import { logger } from './services/logger';
 
 dotenv.config({ path: path.resolve(__dirname, '..', '..', '.env') });
 
 // Initialize MySQL database and schema
 initializeDatabase()
   .then(() => {
-    console.log('Database initialized (MySQL)');
+    logger.info('Database initialized (MySQL)');
   })
   .catch(async (err) => {
-    console.error('Failed to initialize database:', err);
+    logger.error('Failed to initialize database', err);
     try {
       const { closeDatabase } = await import('./db-mysql');
       await closeDatabase();
     } catch (closeErr) {
-      console.error('Error closing database on init failure:', closeErr);
+      logger.error('Error closing database on init failure', closeErr);
     }
     process.exit(1);
   });
@@ -34,6 +35,32 @@ const PORT = process.env.PORT || 3001;
 // Middleware
 app.use(cors());
 app.use(express.json());
+
+app.use((req, res, next) => {
+  const start = Date.now();
+  const requestId = String(req.headers['x-request-id'] || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  res.setHeader('x-request-id', requestId);
+  (req as unknown as { requestId?: string }).requestId = requestId;
+
+  logger.debug('Incoming request', {
+    requestId,
+    method: req.method,
+    path: req.originalUrl,
+    query: req.query,
+  });
+
+  res.on('finish', () => {
+    logger.debug('Request completed', {
+      requestId,
+      method: req.method,
+      path: req.originalUrl,
+      statusCode: res.statusCode,
+      durationMs: Date.now() - start,
+    });
+  });
+
+  next();
+});
 
 // Health check
 app.get('/health', (_req, res) => {
@@ -67,7 +94,13 @@ app.get('/api/users/me', async (req, res) => {
     const isApprover = Number((approvalCheck.rows[0] as Record<string, unknown>).count) > 0 || user.role === 'approver' || user.role === 'admin';
     res.json({ ...user, is_approver: isApprover });
   } catch (error) {
-    console.error('Error fetching user:', error);
+    logger.error('Error fetching user', {
+      route: '/api/users/me',
+      method: 'GET',
+      query: req.query,
+      headers: { 'x-user-id': req.headers['x-user-id'] },
+      error,
+    });
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -80,13 +113,16 @@ app.use('/api/users', usersRouter);
 
 // Scheduled reminder job - runs every hour
 cron.schedule('0 * * * *', async () => {
-  console.log('[Reminder Job] Running approval reminder check...');
+  logger.info('[Reminder Job] Running approval reminder check...');
   await runReminderJob();
 });
 
 // Start server
 app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+  logger.info(`Server running on port ${PORT}`, {
+    logLevel: logger.level,
+    verboseErrors: logger.verboseErrors,
+  });
 });
 
 // Graceful shutdown
@@ -95,9 +131,17 @@ process.on('SIGTERM', async () => {
     const { closeDatabase } = await import('./db-mysql');
     await closeDatabase();
   } catch (error) {
-    console.error('Error during graceful shutdown:', error);
+    logger.error('Error during graceful shutdown', error);
   }
   process.exit(0);
+});
+
+process.on('unhandledRejection', (reason) => {
+  logger.error('Unhandled promise rejection', { reason });
+});
+
+process.on('uncaughtException', (error) => {
+  logger.error('Uncaught exception', error);
 });
 
 export default app;

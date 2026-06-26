@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import dotenv from 'dotenv';
+import { logger } from './logger';
 dotenv.config();
 
 interface EmailOptions {
@@ -247,7 +248,17 @@ export async function sendEmail(options: EmailOptions): Promise<EmailResult> {
 
         const jitter = Math.floor(Math.random() * 300);
         const delayMs = Math.min(30000, baseDelayMs * Math.pow(2, attempt - 1)) + jitter;
-        console.warn(`[Email] sendMail attempt ${attempt}/${maxAttempts} on host ${host} failed (${code}): ${message}. Retrying in ${delayMs}ms...`);
+        logger.warn('[Email] sendMail retry scheduled', {
+          attempt,
+          maxAttempts,
+          host,
+          code,
+          message,
+          delayMs,
+          toCount: recipients.to.length,
+          ccCount: recipients.cc.length,
+          subject: options.subject,
+        });
         await sleep(delayMs);
       }
     }

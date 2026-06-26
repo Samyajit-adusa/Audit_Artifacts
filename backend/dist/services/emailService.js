@@ -12,6 +12,7 @@ exports.sendReminderEmail = sendReminderEmail;
 exports.sendHighRiskEscalationEmail = sendHighRiskEscalationEmail;
 const nodemailer_1 = __importDefault(require("nodemailer"));
 const dotenv_1 = __importDefault(require("dotenv"));
+const logger_1 = require("./logger");
 dotenv_1.default.config();
 function normalizeEmailList(values) {
     if (!values || values.length === 0) {
@@ -210,7 +211,17 @@ async function sendEmail(options) {
                 }
                 const jitter = Math.floor(Math.random() * 300);
                 const delayMs = Math.min(30000, baseDelayMs * Math.pow(2, attempt - 1)) + jitter;
-                console.warn(`[Email] sendMail attempt ${attempt}/${maxAttempts} on host ${host} failed (${code}): ${message}. Retrying in ${delayMs}ms...`);
+                logger_1.logger.warn('[Email] sendMail retry scheduled', {
+                    attempt,
+                    maxAttempts,
+                    host,
+                    code,
+                    message,
+                    delayMs,
+                    toCount: recipients.to.length,
+                    ccCount: recipients.cc.length,
+                    subject: options.subject,
+                });
                 await sleep(delayMs);
             }
         }

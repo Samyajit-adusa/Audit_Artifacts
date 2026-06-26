@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import PizZip from 'pizzip';
+import { logger } from './logger';
 dotenv.config({ path: path.resolve(__dirname, '..', '..', '..', '.env') });
 
 // Uses GitHub Models API with a GitHub PAT token
@@ -211,6 +212,77 @@ function sanitizeChecklistItems(values: unknown, maxItems = 8): string[] {
   return Array.from(new Set(normalized)).slice(0, maxItems);
 }
 
+function extractChecklistFromText(content: string, maxItems = 8): string[] {
+  const lines = String(content || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => line.replace(/^[-*•]\s+/, '').replace(/^\d+[.)]\s+/, '').trim())
+    .filter(Boolean)
+    .filter((line) => !/^\{.*\}$/.test(line) && !/^\[.*\]$/.test(line));
+
+  return Array.from(new Set(lines)).slice(0, maxItems);
+}
+
+function parseChecklistFromAiResponse(content: string): string[] {
+  const raw = String(content || '').trim();
+  if (!raw) {
+    return [];
+  }
+
+  const candidates: string[] = [raw];
+  const objectMatch = raw.match(/\{[\s\S]*\}/);
+  if (objectMatch) {
+    candidates.push(objectMatch[0]);
+  }
+  const arrayMatch = raw.match(/\[[\s\S]*\]/);
+  if (arrayMatch) {
+    candidates.push(arrayMatch[0]);
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as unknown;
+
+      if (Array.isArray(parsed)) {
+        const direct = sanitizeChecklistItems(parsed, 8);
+        if (direct.length > 0) {
+          return direct;
+        }
+
+        const objectTextList = sanitizeChecklistItems(
+          parsed.map((item) => {
+            if (item && typeof item === 'object') {
+              const row = item as Record<string, unknown>;
+              return row.text || row.item || row.update || '';
+            }
+            return item;
+          }),
+          8
+        );
+        if (objectTextList.length > 0) {
+          return objectTextList;
+        }
+      }
+
+      if (parsed && typeof parsed === 'object') {
+        const row = parsed as Record<string, unknown>;
+        const fromKnownKeys = sanitizeChecklistItems(
+          row.checklist ?? row.updates ?? row.items ?? row.actions,
+          8
+        );
+        if (fromKnownKeys.length > 0) {
+          return fromKnownKeys;
+        }
+      }
+    } catch {
+      // Continue trying alternate candidates and text extraction.
+    }
+  }
+
+  return extractChecklistFromText(raw, 8);
+}
+
 function buildFallbackResubmissionUpdates(input: ResubmissionChecklistInput): string[] {
   const existing = sanitizeChecklistItems(input.existingChecklist || [], 8);
   if (existing.length > 0) {
@@ -277,16 +349,7 @@ Return only JSON with key "checklist".`;
 
   try {
     const { content, modelUsed } = await requestQuestionGenerationFromAi(modelName, userPrompt, systemPrompt);
-    const jsonMatch = String(content || '').match(/\{[\s\S]*\}/);
-    if (!jsonMatch) {
-      return {
-        items: buildFallbackResubmissionUpdates(input),
-        usedAI: false,
-      };
-    }
-
-    const parsed = JSON.parse(jsonMatch[0]) as { checklist?: unknown; updates?: unknown };
-    const aiItems = sanitizeChecklistItems(parsed.checklist ?? parsed.updates, 8);
+    const aiItems = parseChecklistFromAiResponse(String(content || ''));
     if (aiItems.length === 0) {
       return {
         items: buildFallbackResubmissionUpdates(input),
@@ -300,7 +363,13 @@ Return only JSON with key "checklist".`;
       modelUsed,
     };
   } catch (error) {
-    console.warn('[AI] Failed to generate resubmission checklist with AI:', getAiErrorMessage(error));
+    logger.warn('[AI] Failed to generate resubmission checklist with AI', {
+      message: getAiErrorMessage(error),
+      modelName,
+      creatorName: input.creatorName,
+      projectTitle: input.projectTitle,
+      error,
+    });
     return {
       items: buildFallbackResubmissionUpdates(input),
       usedAI: false,
@@ -426,7 +495,10 @@ function extractTemplatePlaceholders(): Set<string> {
     }
     return placeholders;
   } catch (error) {
-    console.warn('[AI] Failed to inspect template placeholders:', (error as Error).message);
+    logger.warn('[AI] Failed to inspect template placeholders', {
+      templatePath: TEMPLATE_PATH,
+      error,
+    });
     return new Set<string>();
   }
 }
@@ -443,8 +515,11 @@ function resolveActiveTemplateFields(): TemplateField[] {
 }
 
 export async function generateQuestions(jiraData: JiraFetchedData): Promise<QuestionGenerationResult> {
-  console.log('[AI] generateQuestions called');
-  console.log('[AI] GITHUB_COPILOT_PAT set:', !!process.env.GITHUB_COPILOT_PAT);
+  logger.info('[AI] generateQuestions called', {
+    hasCopilotPat: !!process.env.GITHUB_COPILOT_PAT,
+    jiraSummaryPresent: !!jiraData.summary,
+    sprintPresent: !!jiraData.sprintName,
+  });
 
   // Determine which fields are already populated from Jira
   const populatedFields = new Set<string>();
@@ -465,11 +540,11 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
   const prompt = buildQuestionPrompt(missingFields, jiraData);
   
   try {
-    console.log('[AI] Calling GitHub Models API with model:', modelName);
+    logger.info('[AI] Calling GitHub Models API', { modelName });
     const { content, modelUsed } = await requestQuestionGenerationFromAi(modelName, prompt);
-    console.log('[AI] Response received, length:', content?.length);
+    logger.info('[AI] Response received', { modelUsed, responseLength: content?.length || 0 });
     if (!content) {
-      console.warn('[AI] Empty response, using fallback');
+      logger.warn('[AI] Empty response, using fallback', { modelName });
       const questions = withQuestionMeta(
         generateFallbackQuestions(missingFields),
         'fallback',
@@ -485,7 +560,10 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
     // Extract JSON from response (may be wrapped in markdown code blocks)
     const jsonMatch = content.match(/\{[\s\S]*\}/);
     if (!jsonMatch) {
-      console.warn('[AI] Could not extract JSON from response');
+      logger.warn('[AI] Could not extract JSON from response', {
+        modelName,
+        responsePreview: String(content).slice(0, 240),
+      });
       const questions = withQuestionMeta(
         generateFallbackQuestions(missingFields),
         'fallback',
@@ -506,7 +584,12 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
     };
   } catch (aiError) {
     const reason = isTransientAiError(aiError) ? 'ai_transient_failure' : 'ai_request_failed';
-    console.error('[AI] API call failed:', getAiErrorMessage(aiError));
+    logger.error('[AI] API call failed', {
+      reason,
+      message: getAiErrorMessage(aiError),
+      modelName,
+      error: aiError,
+    });
     const questions = withQuestionMeta(
       generateFallbackQuestions(missingFields),
       'fallback',
@@ -1057,7 +1140,10 @@ export async function generateStructuredSignoffPayload(
     const parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
     return mergeDraftWithExisting(mergedBase, parsed);
   } catch (error) {
-    console.error('[AI] Structured sign-off generation failed:', (error as Error).message);
+    logger.error('[AI] Structured sign-off generation failed', {
+      message: (error as Error).message,
+      error,
+    });
     return mergedBase;
   }
 }
@@ -1255,7 +1341,10 @@ export async function refineNarrativesForTemplate(
       usedAI: true,
     };
   } catch (error) {
-    console.warn('[AI] Narrative refinement failed, using deterministic constraints:', (error as Error).message);
+    logger.warn('[AI] Narrative refinement failed, using deterministic constraints', {
+      message: (error as Error).message,
+      error,
+    });
     return {
       ...constrainedInput,
       usedAI: false,
