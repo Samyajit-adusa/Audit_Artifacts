@@ -808,6 +808,17 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
       if (docResult.rows.length > 0) {
         const doc = docResult.rows[0] as Record<string, string>;
         const ccEmails = parseCcEmails((doc as Record<string, unknown>).cc_emails);
+        const approversResult = await query(
+  `SELECT u.email
+   FROM approvals a
+   JOIN users u ON a.approver_id = u.id
+   WHERE a.signoff_document_id = ?`,
+  [approval.signoff_document_id]
+);
+
+const approverEmails = approversResult.rows
+  .map((row: any) => row.email)
+  .filter(Boolean);
         let originalMessageId = String((doc as Record<string, unknown>).thread_message_id || '');
 
         if (!originalMessageId) {
@@ -841,6 +852,7 @@ approvalsRouter.post('/:approvalId/reject', async (req: Request, res: Response) 
         if (doc.creator_email) {
           try {
           const emailResult = await sendRejectionNotification(
+            approverEmails,
             doc.creator_email,
             doc.creator_name || 'Requester',
             approverName,

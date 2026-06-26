@@ -342,7 +342,7 @@ export async function sendApprovalNotification(
 
     const result = await sendEmail({
     to: [creatorEmail],
-    cc: ccEmails,
+    cc: mergedCc,
     subject: `[Approved] QA Sign-Off - ${projectTitle}`,
     html,
     ...buildThreadHeaders(inReplyToMessageId),
@@ -360,6 +360,7 @@ export async function sendApprovalNotification(
 }
 
 export async function sendRejectionNotification(
+  approverEmails: string[],
   creatorEmail: string,
   creatorName: string,
   approverName: string,
@@ -390,14 +391,18 @@ export async function sendRejectionNotification(
       <p style="color: #9ca3af; font-size: 12px;">This is an automated message from the QA Sign-Off Automation System.</p>
     </div>
   `;
+  const mergedCc = normalizeEmailList([
+  ...approverEmails,
+  ...(ccEmails || [])
+]);
 
   const result = await sendEmail({
     to: [creatorEmail],
-    cc: ccEmails,
-    subject: `Re: [Action Required] QA Sign-Off Approval - ${projectTitle}`,
+    cc: mergedCc,
+    subject: `[Rejected] QA Sign-Off - ${projectTitle}`,
     html,
     ...buildThreadHeaders(inReplyToMessageId),
-  });
+});
 
   return result;
 }
