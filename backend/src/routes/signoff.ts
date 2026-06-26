@@ -673,6 +673,7 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
       // Fetch rejection details if this is a resubmission
       let rejectionDetails: {
         comments: string;
+        summary: string;
         category: string;
         severity: string;
         checklist: string[];
@@ -682,7 +683,7 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
       if (resubmissionFromSignoffId) {
         try {
           const rejectionResult = await query(
-            `SELECT a.comments, a.rejection_category, a.rejection_severity,
+                `SELECT a.comments, a.rejection_summary, a.rejection_category, a.rejection_severity,
                     a.rejection_checklist, u.name as approver_name
              FROM approvals a
              JOIN users u ON a.approver_id = u.id
@@ -695,8 +696,11 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
           if (rejectionResult.rows.length > 0) {
             const row = rejectionResult.rows[0] as Record<string, unknown>;
             const checklist = row.rejection_checklist ? JSON.parse(row.rejection_checklist as string) : [];
+            const comments = String(row.comments || '').trim();
+            const summary = String(row.rejection_summary || '').trim();
             rejectionDetails = {
-              comments: String(row.comments || ''),
+              comments,
+              summary,
               category: String(row.rejection_category || ''),
               severity: String(row.rejection_severity || ''),
               checklist: checklist.map((item: { text: string }) => item.text),
@@ -707,6 +711,18 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
           console.error('[SignOff] Error fetching rejection details:', error);
         }
       }
+
+      // For resubmissions, always send the resubmission template and include rejection reason block.
+      const effectiveRejectionDetails = resubmissionFromSignoffId
+        ? (rejectionDetails || {
+            comments: 'No rejection comments were captured in the original decision.',
+            summary: '',
+            category: '',
+            severity: '',
+            checklist: [],
+            approverName: '',
+          })
+        : null;
 
       // Send exactly one chain email per sign-off:
       // first approver in To, remaining approvers in CC, then custom CC list.
@@ -720,16 +736,25 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
           try {
             let emailResult;
 
-            if (resubmissionFromSignoffId && rejectionDetails) {
+            if (resubmissionFromSignoffId) {
+              const reasonParts = [
+                effectiveRejectionDetails?.summary ? `Summary: ${effectiveRejectionDetails.summary}` : '',
+                effectiveRejectionDetails?.comments ? `Comments: ${effectiveRejectionDetails.comments}` : '',
+                effectiveRejectionDetails?.category ? `Category: ${effectiveRejectionDetails.category}` : '',
+                effectiveRejectionDetails?.severity ? `Severity: ${effectiveRejectionDetails.severity}` : '',
+              ].filter(Boolean);
+
               emailResult = await sendResubmissionEmail(
                 toApproverEmails,
                 toApproverNames,
                 creatorName,
                 formData.projectTitle,
                 signoffDoc.id as string,
-                rejectionDetails.comments,
+                reasonParts.length > 0
+                  ? reasonParts.join(' | ')
+                  : 'No rejection reason was available from the previous decision.',
                 formData.resubmissionNotes || 'Updates have been made to address the rejection feedback.',
-                rejectionDetails.checklist,
+                effectiveRejectionDetails?.checklist || [],
                 documentPath,
                 threadMessageId || undefined,
                 creatorSignature,
