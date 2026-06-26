@@ -50,6 +50,7 @@ const emailService_1 = require("../services/emailService");
 const projectJiraMapping_1 = require("../services/projectJiraMapping");
 const riskService_1 = require("../services/riskService");
 const auditService_1 = require("../services/auditService");
+const logger_1 = require("../services/logger");
 exports.signoffRouter = (0, express_1.Router)();
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/i;
 function normalizeCcEmails(value) {
@@ -193,7 +194,12 @@ exports.signoffRouter.post('/fetch-jira', async (req, res) => {
         res.json(jiraData);
     }
     catch (error) {
-        console.error('Error fetching Jira data:', error);
+        logger_1.logger.error('Error fetching Jira data', {
+            route: '/api/signoff/fetch-jira',
+            jiraStoryKeyOrUrl,
+            projectId,
+            error,
+        });
         res.status(500).json({
             error: 'Failed to fetch Jira data. You can proceed with manual entry.',
             fallbackToManual: true
@@ -251,7 +257,11 @@ exports.signoffRouter.post('/generate-questions', async (req, res) => {
         res.json(result);
     }
     catch (error) {
-        console.error('Error generating AI questions, using fallback:', error.message);
+        logger_1.logger.error('Error generating AI questions, using fallback', {
+            route: '/api/signoff/generate-questions',
+            message: error.message,
+            error,
+        });
         // Return fallback questions instead of failing
         const { generateFallbackQuestionsFromRoute } = await Promise.resolve().then(() => __importStar(require('../services/aiService')));
         const fallbackResult = generateFallbackQuestionsFromRoute(jiraData || {});
@@ -731,8 +741,15 @@ exports.signoffRouter.post('/generate', async (req, res) => {
     }
     catch (error) {
         const errorMsg = error instanceof Error ? error.message : 'Unknown error';
-        const errorStack = error instanceof Error ? error.stack : '';
-        console.error('[SignOff] Error generating sign-off:', errorMsg, errorStack);
+        logger_1.logger.error('[SignOff] Error generating sign-off', {
+            route: '/api/signoff/generate',
+            projectId,
+            userId,
+            jiraStoryKey,
+            approverCount: Array.isArray(approverIds) ? approverIds.length : 0,
+            hasFormData: !!formData,
+            error,
+        });
         res.status(500).json({ error: `Failed to generate sign-off document: ${errorMsg}` });
     }
 });

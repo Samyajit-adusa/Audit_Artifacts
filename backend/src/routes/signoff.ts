@@ -17,6 +17,7 @@ import { sendApprovalRequest, sendResubmissionEmail } from '../services/emailSer
 import { isJiraProjectKeyAllowed, resolveAllowedJiraKeys } from '../services/projectJiraMapping';
 import { assessSignoffRisk } from '../services/riskService';
 import { logAuditEvent } from '../services/auditService';
+import { logger } from '../services/logger';
 
 export const signoffRouter = Router();
 
@@ -193,7 +194,12 @@ signoffRouter.post('/fetch-jira', async (req: Request, res: Response) => {
 
     res.json(jiraData);
   } catch (error) {
-    console.error('Error fetching Jira data:', error);
+    logger.error('Error fetching Jira data', {
+      route: '/api/signoff/fetch-jira',
+      jiraStoryKeyOrUrl,
+      projectId,
+      error,
+    });
     res.status(500).json({ 
       error: 'Failed to fetch Jira data. You can proceed with manual entry.',
       fallbackToManual: true 
@@ -260,7 +266,11 @@ signoffRouter.post('/generate-questions', async (req: Request, res: Response) =>
     const result = await generateQuestions(jiraData || {});
     res.json(result);
   } catch (error) {
-    console.error('Error generating AI questions, using fallback:', (error as Error).message);
+    logger.error('Error generating AI questions, using fallback', {
+      route: '/api/signoff/generate-questions',
+      message: (error as Error).message,
+      error,
+    });
     // Return fallback questions instead of failing
     const { generateFallbackQuestionsFromRoute } = await import('../services/aiService');
     const fallbackResult = generateFallbackQuestionsFromRoute(jiraData || {});
@@ -868,9 +878,16 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
         : 'Sign-off document generated successfully.',
     });
   } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : 'Unknown error'
-    const errorStack = error instanceof Error ? error.stack : ''
-    console.error('[SignOff] Error generating sign-off:', errorMsg, errorStack);
+    const errorMsg = error instanceof Error ? error.message : 'Unknown error';
+    logger.error('[SignOff] Error generating sign-off', {
+      route: '/api/signoff/generate',
+      projectId,
+      userId,
+      jiraStoryKey,
+      approverCount: Array.isArray(approverIds) ? approverIds.length : 0,
+      hasFormData: !!formData,
+      error,
+    });
     res.status(500).json({ error: `Failed to generate sign-off document: ${errorMsg}` });
   }
 });
