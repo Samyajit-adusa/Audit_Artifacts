@@ -569,6 +569,7 @@ function normalizeAndCompleteQuestions(
   const fallbackByField = new Map(fallbackQuestions.map((question) => [question.fieldMapping, question]));
   const missingFieldNames = new Set(missingFields.map((field) => field.name));
   const resolvedByField = new Map<string, GeneratedQuestion>();
+  const usedQuestionIds = new Set<string>();
 
   if (Array.isArray(aiQuestions)) {
     for (const candidate of aiQuestions) {
@@ -592,7 +593,9 @@ function normalizeAndCompleteQuestions(
       const normalizedType = isValidType ? (rawType as GeneratedQuestion['type']) : fallback.type;
       const normalizedQuestionText = String(question.question || '').trim() || fallback.question;
       const normalizedCategory = String(question.category || '').trim() || fallback.category;
-      const normalizedId = String(question.id || '').trim() || fallback.id;
+      const aiId = String(question.id || '').trim();
+      const fallbackId = String(fallback.id || '').trim() || `q_${fieldMapping}`;
+      const normalizedId = aiId && !usedQuestionIds.has(aiId) ? aiId : fallbackId;
 
       const normalizedOptions =
         normalizedType === 'select' || normalizedType === 'multiselect'
@@ -616,6 +619,7 @@ function normalizeAndCompleteQuestions(
           autoFilledFrom: 'none',
         },
       });
+      usedQuestionIds.add(normalizedId);
     }
   }
 
@@ -623,8 +627,13 @@ function normalizeAndCompleteQuestions(
     if (!resolvedByField.has(field.name)) {
       const fallback = fallbackByField.get(field.name);
       if (fallback) {
+        const fallbackId = String(fallback.id || '').trim() || `q_${field.name}`;
+        const uniqueFallbackId = usedQuestionIds.has(fallbackId)
+          ? `${fallbackId}_${field.name}`
+          : fallbackId;
         resolvedByField.set(field.name, {
           ...fallback,
+          id: uniqueFallbackId,
           meta: {
             source: 'fallback',
             generatedBy: 'rule-engine',
@@ -632,6 +641,7 @@ function normalizeAndCompleteQuestions(
             autoFilledFrom: 'none',
           },
         });
+        usedQuestionIds.add(uniqueFallbackId);
       }
     }
   }

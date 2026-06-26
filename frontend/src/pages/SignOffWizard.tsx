@@ -331,6 +331,16 @@ export default function SignOffWizard() {
     return (byField as string | string[] | undefined) ?? (byQuestionId as string | string[] | undefined)
   }
 
+  function getQuestionAnswerAsArray(question: Question): string[] {
+    const value = getQuestionAnswer(question)
+    if (Array.isArray(value)) {
+      return value
+    }
+
+    const text = String(value || '').trim()
+    return text ? [text] : []
+  }
+
   const requiredQuestionCount = questions.filter((q) => q.required).length
   const completedRequiredCount = questions.filter((q) => q.required && isAnswerFilled(getQuestionAnswer(q))).length
   const completionPercent = requiredQuestionCount > 0
@@ -788,13 +798,13 @@ export default function SignOffWizard() {
                             {q.type === 'multiselect' && (
                               <div className="flex flex-wrap gap-2">
                                 {q.options?.map((opt) => {
-                                  const selected = ((answers[q.id] as string[]) || []).includes(opt)
+                                  const current = getQuestionAnswerAsArray(q)
+                                  const selected = current.includes(opt)
                                   return (
                                     <button
                                       key={opt}
                                       type="button"
                                       onClick={() => {
-                                        const current = (answers[q.id] as string[]) || []
                                         const updated = selected
                                           ? current.filter(v => v !== opt)
                                           : [...current, opt]
