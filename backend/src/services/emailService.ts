@@ -284,7 +284,7 @@ export async function sendApprovalRequest(
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
       <h2 style="color: #2563eb;">QA Sign-Off Approval Request</h2>
-      <p>Hello,</p>
+      <p>Hello,${approverNames.join(', ')}</p>
       <p>A QA Sign-Off document has been generated for <strong>${projectTitle}</strong> and requires your approval.</p>
       <p>Please review the attached document and approve or reject using the link below:</p>
       <a href="${approvalLink}" style="display: inline-block; padding: 12px 24px; background-color: #2563eb; color: white; text-decoration: none; border-radius: 6px; margin: 16px 0;">
@@ -343,7 +343,7 @@ export async function sendApprovalNotification(
     const result = await sendEmail({
     to: [creatorEmail],
     cc: mergedCc,
-    subject: `[Approved] QA Sign-Off - ${projectTitle}`,
+    subject: `[Action Required] QA Sign-Off Approval - ${projectTitle}`,
     html,
     ...buildThreadHeaders(inReplyToMessageId),
 });
@@ -399,7 +399,7 @@ export async function sendRejectionNotification(
   const result = await sendEmail({
     to: [creatorEmail],
     cc: mergedCc,
-    subject: `[Rejected] QA Sign-Off - ${projectTitle}`,
+    subject: `[Action Required] QA Sign-Off Approval - ${projectTitle}`,
     html,
     ...buildThreadHeaders(inReplyToMessageId),
 });
