@@ -58,6 +58,22 @@ interface Approver {
 
 type WizardStep = 'jira' | 'questions' | 'approvers' | 'review' | 'complete'
 
+interface PersistedWizardState {
+  version: number
+  savedAt: number
+  step: WizardStep
+  jiraUrl: string
+  jiraData: JiraData | null
+  fetchedStories: JiraData[]
+  questions: Question[]
+  questionSummary: QuestionGenerationSummary | null
+  answers: Record<string, string | string[]>
+  selectedApprovers: Approver[]
+  ccEmailsInput: string
+  documentOwnerMode: 'same-as-po' | 'na' | null
+  selectedProjectId: string
+}
+
 const CATEGORY_LABELS: Record<string, string> = {
   project_info: 'Project Information',
   testing_phases: 'Testing Coverage',
@@ -68,6 +84,15 @@ const CATEGORY_LABELS: Record<string, string> = {
   comments: 'Additional Context',
   exit_criteria: 'Exit Criteria',
 }
+
+const SIGNOFF_RESPONSE_LABELS: Record<string, string> = {
+  'Accepted Internally': 'QA Signed off and Accepted',
+  'Not Accepted Internally': 'No QA Sign-off - Not Accepted until issues below are addressed',
+  'Provisionally Accepted Internally': 'QA Sign-off Provisional - Accepted provided issues below are addressed',
+}
+
+const WIZARD_STATE_VERSION = 1
+const WIZARD_STATE_TTL_MS = 6 * 60 * 60 * 1000
 
 export default function SignOffWizard() {
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/i
@@ -99,10 +124,48 @@ export default function SignOffWizard() {
   const [projectIds, setProjectIds] = useState<Array<{ id: string; prj_id: string; label: string }>>([])
   const [selectedProjectId, setSelectedProjectId] = useState<string>('')
   const questionElementRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const didRestoreRef = useRef(false)
+
+  const wizardStorageKey = `signoff_wizard_state:${projectId || 'unknown'}:${resubmitFrom || 'new'}`
 
   useEffect(() => {
     axios.get('/api/users/me').then(res => setCurrentUserId(res.data.id)).catch(() => {})
   }, [])
+
+  useEffect(() => {
+    if (didRestoreRef.current) {
+      return
+    }
+    didRestoreRef.current = true
+
+    try {
+      const raw = sessionStorage.getItem(wizardStorageKey)
+      if (!raw) {
+        return
+      }
+
+      const parsed = JSON.parse(raw) as PersistedWizardState
+      const isExpired = Date.now() - Number(parsed.savedAt || 0) > WIZARD_STATE_TTL_MS
+      if (parsed.version !== WIZARD_STATE_VERSION || isExpired) {
+        sessionStorage.removeItem(wizardStorageKey)
+        return
+      }
+
+      setStep(parsed.step || 'jira')
+      setJiraUrl(String(parsed.jiraUrl || ''))
+      setJiraData(parsed.jiraData || null)
+      setFetchedStories(Array.isArray(parsed.fetchedStories) ? parsed.fetchedStories : [])
+      setQuestions(Array.isArray(parsed.questions) ? parsed.questions : [])
+      setQuestionSummary(parsed.questionSummary || null)
+      setAnswers(parsed.answers && typeof parsed.answers === 'object' ? parsed.answers : {})
+      setSelectedApprovers(Array.isArray(parsed.selectedApprovers) ? parsed.selectedApprovers : [])
+      setCcEmailsInput(String(parsed.ccEmailsInput || ''))
+      setDocumentOwnerMode(parsed.documentOwnerMode || null)
+      setSelectedProjectId(String(parsed.selectedProjectId || ''))
+    } catch {
+      sessionStorage.removeItem(wizardStorageKey)
+    }
+  }, [wizardStorageKey])
 
   // Fetch project IDs for dropdown
   useEffect(() => {
@@ -118,10 +181,51 @@ export default function SignOffWizard() {
   }, [])
 
   useEffect(() => {
-    if (prefillJira) {
+    if (prefillJira && !jiraUrl) {
       setJiraUrl(prefillJira)
     }
-  }, [prefillJira])
+  }, [prefillJira, jiraUrl])
+
+  useEffect(() => {
+    if (!didRestoreRef.current) {
+      return
+    }
+
+    const stateToPersist: PersistedWizardState = {
+      version: WIZARD_STATE_VERSION,
+      savedAt: Date.now(),
+      step,
+      jiraUrl,
+      jiraData,
+      fetchedStories,
+      questions,
+      questionSummary,
+      answers,
+      selectedApprovers,
+      ccEmailsInput,
+      documentOwnerMode,
+      selectedProjectId,
+    }
+
+    try {
+      sessionStorage.setItem(wizardStorageKey, JSON.stringify(stateToPersist))
+    } catch {
+      // Ignore storage errors (quota/privacy mode) and continue without persistence.
+    }
+  }, [
+    wizardStorageKey,
+    step,
+    jiraUrl,
+    jiraData,
+    fetchedStories,
+    questions,
+    questionSummary,
+    answers,
+    selectedApprovers,
+    ccEmailsInput,
+    documentOwnerMode,
+    selectedProjectId,
+  ])
 
   useEffect(() => {
     if (!isResubmissionFlow || !resubmitFrom || !currentUserId) {
@@ -477,6 +581,8 @@ export default function SignOffWizard() {
         ccEmails: uniqueCcEmails,
       })
 
+      sessionStorage.removeItem(wizardStorageKey)
+
       setStep('complete')
     } catch (error: unknown) {
       const errorMsg = (error as any)?.response?.data?.error || (error as Error).message || 'Unknown error'
@@ -809,7 +915,11 @@ export default function SignOffWizard() {
                               >
                                 <option value="">Select...</option>
                                 {q.options?.map((opt) => (
-                                  <option key={opt} value={opt}>{opt}</option>
+                                  <option key={opt} value={opt}>
+                                    {q.fieldMapping === 'signoff_response'
+                                      ? (SIGNOFF_RESPONSE_LABELS[opt] || opt)
+                                      : opt}
+                                  </option>
                                 ))}
                               </select>
                             )}

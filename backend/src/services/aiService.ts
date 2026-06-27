@@ -92,11 +92,41 @@ export interface ResubmissionChecklistResult {
 const QUESTION_TYPES: Array<GeneratedQuestion['type']> = ['text', 'multiselect', 'select', 'textarea'];
 const AI_MAX_RETRIES = Math.max(1, Number(process.env.AI_QUESTION_RETRIES || 3));
 const AI_RETRY_BASE_DELAY_MS = Math.max(100, Number(process.env.AI_RETRY_BASE_DELAY_MS || 600));
+const SIGNOFF_RESPONSE_OPTIONS = [
+  'Accepted Internally',
+  'Not Accepted Internally',
+  'Provisionally Accepted Internally',
+];
+
+const LEGACY_SIGNOFF_RESPONSE_MAP: Record<string, string> = {
+  'qa signed off and accepted': 'Accepted Internally',
+  'no qa sign-off - not accepted': 'Not Accepted Internally',
+  'no qa sign-off - not accepted until issues below are addressed': 'Not Accepted Internally',
+  'qa sign-off provisional': 'Provisionally Accepted Internally',
+  'qa sign-off provisional - accepted provided issues below are addressed': 'Provisionally Accepted Internally',
+  'accepted': 'Accepted Internally',
+  'not accepted': 'Not Accepted Internally',
+  'provisional': 'Provisionally Accepted Internally',
+};
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+function normalizeSignoffResponse(value: unknown): string {
+  const raw = String(value || '').trim();
+  if (!raw) {
+    return 'Accepted Internally';
+  }
+
+  if (SIGNOFF_RESPONSE_OPTIONS.includes(raw)) {
+    return raw;
+  }
+
+  const normalizedKey = raw.toLowerCase();
+  return LEGACY_SIGNOFF_RESPONSE_MAP[normalizedKey] || 'Accepted Internally';
 }
 
 function getAiErrorMessage(error: unknown): string {
@@ -545,12 +575,12 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
     logger.info('[AI] Response received', { modelUsed, responseLength: content?.length || 0 });
     if (!content) {
       logger.warn('[AI] Empty response, using fallback', { modelName });
-      const questions = withQuestionMeta(
+      const questions = ensureMandatorySignoffDecisionQuestion(withQuestionMeta(
         generateFallbackQuestions(missingFields),
         'fallback',
         'rule-engine',
         'ai_empty_response'
-      );
+      ));
       return {
         questions,
         aiSummary: buildQuestionGenerationSummary(activeFields.length, autoFilledFromJira, questions),
@@ -564,12 +594,12 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
         modelName,
         responsePreview: String(content).slice(0, 240),
       });
-      const questions = withQuestionMeta(
+      const questions = ensureMandatorySignoffDecisionQuestion(withQuestionMeta(
         generateFallbackQuestions(missingFields),
         'fallback',
         'rule-engine',
         'ai_invalid_json'
-      );
+      ));
       return {
         questions,
         aiSummary: buildQuestionGenerationSummary(activeFields.length, autoFilledFromJira, questions),
@@ -577,7 +607,9 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
     }
 
     const parsed = JSON.parse(jsonMatch[0]);
-    const questions = normalizeAndCompleteQuestions(parsed.questions, missingFields, modelUsed);
+    const questions = ensureMandatorySignoffDecisionQuestion(
+      normalizeAndCompleteQuestions(parsed.questions, missingFields, modelUsed)
+    );
     return {
       questions,
       aiSummary: buildQuestionGenerationSummary(activeFields.length, autoFilledFromJira, questions),
@@ -590,17 +622,55 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
       modelName,
       error: aiError,
     });
-    const questions = withQuestionMeta(
+    const questions = ensureMandatorySignoffDecisionQuestion(withQuestionMeta(
       generateFallbackQuestions(missingFields),
       'fallback',
       'rule-engine',
       reason
-    );
+    ));
     return {
       questions,
       aiSummary: buildQuestionGenerationSummary(activeFields.length, autoFilledFromJira, questions),
     };
   }
+}
+
+function ensureMandatorySignoffDecisionQuestion(questions: GeneratedQuestion[]): GeneratedQuestion[] {
+  const nextQuestions = [...questions];
+  const existingIndex = nextQuestions.findIndex((question) => question.fieldMapping === 'signoff_response');
+
+  if (existingIndex >= 0) {
+    const existing = nextQuestions[existingIndex];
+    nextQuestions[existingIndex] = {
+      ...existing,
+      id: existing.id || 'q_signoff_response',
+      category: existing.category || 'sign_off_decision',
+      question: 'Is this sign-off accepted internally?',
+      type: 'select',
+      options: SIGNOFF_RESPONSE_OPTIONS,
+      fieldMapping: 'signoff_response',
+      required: true,
+    };
+    return nextQuestions;
+  }
+
+  nextQuestions.push({
+    id: 'q_signoff_response',
+    category: 'sign_off_decision',
+    question: 'Is this sign-off accepted internally?',
+    type: 'select',
+    options: SIGNOFF_RESPONSE_OPTIONS,
+    fieldMapping: 'signoff_response',
+    required: true,
+    meta: {
+      source: 'deterministic',
+      generatedBy: 'rule-engine',
+      reason: 'mandatory_internal_acceptance_gate',
+      autoFilledFrom: 'none',
+    },
+  });
+
+  return nextQuestions;
 }
 
 function buildQuestionGenerationSummary(
@@ -790,7 +860,7 @@ Generate a JSON object with a "questions" array. Each question should have:
 
 For testing_phases, use multiselect with options: System, Integration, Security, Functionality, Regression, ADA Compliance, Interface, User Acceptance, Performance, Production Validation
 
-For signoff_response, use select with options: QA Signed off and Accepted, No QA Sign-off - Not Accepted, QA Sign-off Provisional
+For signoff_response, use select with options: Accepted Internally, Not Accepted Internally, Provisionally Accepted Internally
 
 For out_of_scope_items, ask what types of testing were NOT performed (e.g., Security Testing, Performance Testing, History Data Validation, Pipeline Validation).
 
@@ -872,7 +942,7 @@ function generateFallbackQuestions(missingFields: TemplateField[]): GeneratedQue
         category: 'sign_off_decision',
         question: 'What is your sign-off recommendation?',
         type: 'select',
-        options: ['QA Signed off and Accepted', 'No QA Sign-off - Not Accepted until issues below are addressed', 'QA Sign-off Provisional - Accepted provided issues below are addressed'],
+        options: SIGNOFF_RESPONSE_OPTIONS,
         fieldMapping: 'signoff_response',
         required: true,
       });
@@ -948,12 +1018,12 @@ export function generateFallbackQuestionsFromRoute(jiraData: JiraFetchedData): Q
   const activeFields = resolveActiveTemplateFields();
   const missingFields = activeFields.filter(f => !populatedFields.has(f.name));
   const autoFilledFromJira = Math.max(activeFields.length - missingFields.length, 0);
-  const questions = withQuestionMeta(
+  const questions = ensureMandatorySignoffDecisionQuestion(withQuestionMeta(
     generateFallbackQuestions(missingFields),
     'fallback',
     'rule-engine',
     'route_level_fallback'
-  );
+  ));
 
   return {
     questions,
@@ -1034,7 +1104,7 @@ function buildBaseDraftFromJira(jiraData: JiraFetchedData): SignoffDraftPayload 
     deliverablesCompleted: toArrayString((jiraData as Record<string, unknown>).deliverablesCompleted || jiraData.inScopeItems || storySummary || 'Regression and validation completed'),
     inScopeItems: String(jiraData.inScopeItems || storySummary || 'NA').trim(),
     outOfScopeItems: 'NA',
-    signoffResponse: 'QA Signed off and Accepted',
+    signoffResponse: 'Accepted Internally',
     outstandingIssues: 'N/A',
     additionalComments: 'NA',
     exitCriteria: [
@@ -1079,6 +1149,7 @@ function mergeDraftWithExisting(base: SignoffDraftPayload, existing: Record<stri
   merged.deliverablesCompleted = toArrayString(existing.deliverablesCompleted ?? base.deliverablesCompleted);
   merged.testingPhases = (existing.testingPhases as Record<string, boolean>) || base.testingPhases;
   merged.defectMatrix = normalizeDefectMatrix(existing.defectMatrix ?? base.defectMatrix);
+  merged.signoffResponse = normalizeSignoffResponse(existing.signoffResponse ?? base.signoffResponse);
   if (!Array.isArray(merged.exitCriteria) || merged.exitCriteria.length === 0) {
     merged.exitCriteria = base.exitCriteria;
   }
@@ -1101,9 +1172,9 @@ Requirements:
 - Fill missing narrative fields with concise enterprise QA language.
 - For unknown optional text, use "NA".
 - Keep signoffResponse one of:
-  - "QA Signed off and Accepted"
-  - "No QA Sign-off - Not Accepted until issues below are addressed"
-  - "QA Sign-off Provisional - Accepted provided issues below are addressed"
+  - "Accepted Internally"
+  - "Not Accepted Internally"
+  - "Provisionally Accepted Internally"
 - Keep arrays as arrays and defectMatrix with numeric counts.
 - Do not include markdown or explanation.
 `;
@@ -1183,11 +1254,7 @@ export function validateSignoffPayload(payload: Record<string, unknown>): Signof
     errors.push('exitCriteria must contain at least one entry');
   }
 
-  const allowedResponses = new Set([
-    'QA Signed off and Accepted',
-    'No QA Sign-off - Not Accepted until issues below are addressed',
-    'QA Sign-off Provisional - Accepted provided issues below are addressed',
-  ]);
+  const allowedResponses = new Set(SIGNOFF_RESPONSE_OPTIONS);
 
   if (!allowedResponses.has(normalized.signoffResponse)) {
     errors.push('signoffResponse must be one of the allowed options');
