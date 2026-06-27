@@ -1303,7 +1303,22 @@ signoffRouter.get('/submissions/my/:userId', async (req: Request, res: Response)
       ? normalizedRows.filter((row) => String(row.status || '') === String(status))
       : normalizedRows;
 
-    res.json(filteredRows);
+    // submissions table stores one row per approver; My Submissions should show one row per sign-off.
+    // Rows are already sorted by sent_date DESC, so keep the first (latest) row per signoff_document_id.
+    const uniqueBySignoff = new Set<string>();
+    const deduplicatedRows = filteredRows.filter((row) => {
+      const signoffDocumentId = String(row.signoff_document_id || '').trim();
+      if (!signoffDocumentId) {
+        return false;
+      }
+      if (uniqueBySignoff.has(signoffDocumentId)) {
+        return false;
+      }
+      uniqueBySignoff.add(signoffDocumentId);
+      return true;
+    });
+
+    res.json(deduplicatedRows);
   } catch (error) {
     console.error('Error fetching user submissions:', error);
     res.status(500).json({ error: 'Failed to fetch submissions' });
