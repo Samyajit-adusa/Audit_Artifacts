@@ -73,11 +73,9 @@ export default function ApprovalTracker() {
 
   async function fetchDocuments(userId: string, adminView: boolean) {
     try {
-      // Approval Tracker should show only documents assigned to the current user,
-      // including admins when they act as approvers.
-      const url = adminView
-        ? `/api/signoff?userId=${encodeURIComponent(userId)}&approverId=${encodeURIComponent(userId)}`
-        : `/api/signoff?userId=${encodeURIComponent(userId)}`
+      // Approval Tracker should show documents assigned to the current user (approver-scoped)
+      // Admins see all; non-admins see only their assigned documents
+      const url = `/api/signoff?userId=${encodeURIComponent(userId)}`
       const response = await axios.get(url)
       setDocuments(response.data)
     } catch (error) {

@@ -1102,8 +1102,9 @@ signoffRouter.get('/', async (req: Request, res: Response) => {
         conditions.push(`sd.id IN (SELECT signoff_document_id FROM approvals WHERE approver_id = $${params.length + 1})`);
         params.push(approverId);
       }
+      // If no approverId specified, admins see all documents
     } else {
-      // Non-admin users only see signoffs assigned to themselves.
+      // Non-admin approvers only see documents assigned to themselves
       conditions.push(`sd.id IN (SELECT signoff_document_id FROM approvals WHERE approver_id = $${params.length + 1})`);
       params.push(requester.id);
     }

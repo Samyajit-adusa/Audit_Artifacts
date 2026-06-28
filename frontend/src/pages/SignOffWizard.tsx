@@ -579,6 +579,11 @@ export default function SignOffWizard() {
                   type="text"
                   value={jiraUrl}
                   onChange={(e) => setJiraUrl(e.target.value)}
+                  onKeyPress={(e) => {
+                    if (e.key === 'Enter' && !jiraLoading && jiraUrl.trim()) {
+                      fetchJiraData()
+                    }
+                  }}
                   placeholder="e.g., WCDA-126 or WCDA-126, WCDA-127, WCDA-128"
                   className="w-full px-4 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-cyan-700/30 focus:border-cyan-700/50"
                 />
