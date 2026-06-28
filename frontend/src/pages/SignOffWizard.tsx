@@ -135,6 +135,10 @@ export default function SignOffWizard() {
         if (approvers.length > 0) {
           setSelectedApprovers(approvers)
         }
+        const ccEmails = Array.isArray(res.data?.ccEmails) ? res.data.ccEmails : []
+        if (ccEmails.length > 0) {
+          setCcEmailsInput(ccEmails.join(', '))
+        }
       })
       .catch((err) => {
         console.error('Failed to load resubmission context:', err)

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CheckCircle, Clock, XCircle, Eye, Trash2, ShieldAlert, Download } from 'lucide-react'
+import { CheckCircle, Clock, XCircle, Eye, Trash2, ShieldAlert, Download, ChevronUp, ChevronDown } from 'lucide-react'
 import axios from 'axios'
 
 interface SignOffDoc {
@@ -15,6 +15,9 @@ interface SignOffDoc {
   created_at: string
 }
 
+type SortColumn = 'project' | 'sprint' | 'creator' | 'date' | 'status' | null
+type SortOrder = 'asc' | 'desc'
+
 export default function ApprovalTracker() {
   const [documents, setDocuments] = useState<SignOffDoc[]>([])
   const [loading, setLoading] = useState(true)
@@ -22,6 +25,8 @@ export default function ApprovalTracker() {
   const [currentUserId, setCurrentUserId] = useState<string>('')
   const [isAdmin, setIsAdmin] = useState(false)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
+  const [sortColumn, setSortColumn] = useState<SortColumn>(null)
+  const [sortOrder, setSortOrder] = useState<SortOrder>('asc')
   const navigate = useNavigate()
 
   useEffect(() => {
@@ -116,6 +121,82 @@ export default function ApprovalTracker() {
     }
   }
 
+  function handleSort(column: SortColumn) {
+    if (sortColumn === column) {
+      // Toggle sort order if clicking the same column
+      setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')
+    } else {
+      // Set new column and default to ascending
+      setSortColumn(column)
+      setSortOrder('asc')
+    }
+  }
+
+  function getSortedDocuments(): SignOffDoc[] {
+    if (!sortColumn) return documents
+
+    const sorted = [...documents].sort((a, b) => {
+      let aVal: string | number | Date = ''
+      let bVal: string | number | Date = ''
+
+      switch (sortColumn) {
+        case 'project':
+          aVal = a.project_name.toLowerCase()
+          bVal = b.project_name.toLowerCase()
+          break
+        case 'sprint':
+          aVal = a.sprint_name.toLowerCase()
+          bVal = b.sprint_name.toLowerCase()
+          break
+        case 'creator':
+          aVal = a.creator_name.toLowerCase()
+          bVal = b.creator_name.toLowerCase()
+          break
+        case 'date':
+          aVal = new Date(a.created_at).getTime()
+          bVal = new Date(b.created_at).getTime()
+          break
+        case 'status':
+          aVal = a.status.toLowerCase()
+          bVal = b.status.toLowerCase()
+          break
+        default:
+          return 0
+      }
+
+      if (aVal < bVal) return sortOrder === 'asc' ? -1 : 1
+      if (aVal > bVal) return sortOrder === 'asc' ? 1 : -1
+      return 0
+    })
+
+    return sorted
+  }
+
+  function SortHeader({ column, label }: { column: SortColumn; label: string }) {
+    const isActive = sortColumn === column
+    return (
+      <th
+        onClick={() => handleSort(column)}
+        className={`text-left px-6 py-3 text-xs font-semibold uppercase tracking-wider cursor-pointer select-none ${
+          isActive
+            ? 'bg-cyan-50 text-cyan-700'
+            : 'text-slate-500 hover:bg-slate-100'
+        }`}
+      >
+        <div className="flex items-center gap-2">
+          {label}
+          {isActive && (
+            sortOrder === 'asc' ? (
+              <ChevronUp className="w-3 h-3" />
+            ) : (
+              <ChevronDown className="w-3 h-3" />
+            )
+          )}
+        </div>
+      </th>
+    )
+  }
+
   function getStatusBadge(doc: SignOffDoc) {
     if (doc.status === 'approved') {
       return <span className="flex items-center gap-1 px-2 py-1 bg-green-100 text-green-700 rounded-full text-xs font-medium"><CheckCircle className="w-3 h-3" /> Approved</span>
@@ -177,16 +258,16 @@ export default function ApprovalTracker() {
           <table className="w-full min-w-[860px]">
             <thead className="bg-slate-50 border-b border-slate-200">
               <tr>
-                <th className="text-left px-6 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">Project</th>
-                <th className="text-left px-6 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">Sprint</th>
-                <th className="text-left px-6 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">Created By</th>
-                <th className="text-left px-6 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">Date</th>
-                <th className="text-left px-6 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">Status</th>
+                <SortHeader column="project" label="Project" />
+                <SortHeader column="sprint" label="Sprint" />
+                <SortHeader column="creator" label="Created By" />
+                <SortHeader column="date" label="Date" />
+                <SortHeader column="status" label="Status" />
                 <th className="text-left px-6 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {documents.map((doc) => (
+              {getSortedDocuments().map((doc) => (
                 <tr key={doc.id} className="hover:bg-slate-50/70 transition-colors">
                   <td className="px-6 py-4">
                     <p className="font-semibold text-slate-900">{doc.project_name}</p>

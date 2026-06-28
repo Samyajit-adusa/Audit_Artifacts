@@ -1126,7 +1126,7 @@ signoffRouter.get('/resubmission-context/:signoffId', async (req: Request, res: 
     const userId = String(req.query.userId || '');
 
     const sourceResult = await query(
-      `SELECT id, created_by, status
+      `SELECT id, created_by, status, cc_emails
        FROM signoff_documents
        WHERE id = ?`,
       [signoffId]
@@ -1177,9 +1177,19 @@ signoffRouter.get('/resubmission-context/:signoffId', async (req: Request, res: 
       threadMessageId = String(submissionRows[0]?.message_id || '');
     }
 
+    let ccEmailsList: string[] = [];
+    try {
+      const rawCcEmails = String((source as Record<string, unknown>).cc_emails || '[]');
+      const parsed = JSON.parse(rawCcEmails);
+      ccEmailsList = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      ccEmailsList = [];
+    }
+
     res.json({
       sourceStatus: String(source.status || ''),
       approvers,
+      ccEmails: ccEmailsList,
       threadMessageId,
     });
   } catch (error) {
@@ -1281,13 +1291,19 @@ signoffRouter.get('/submissions/my/:userId', async (req: Request, res: Response)
     const result = await query(sql, params);
     const rows = result.rows as Array<Record<string, unknown>>;
 
-    // If a submission was later approved for the same story/project, suppress older rejected rows
+    // If a submission was later approved for the same story/project, suppress only older rejected rows
     // so the user does not keep seeing stale rejection entries after successful resubmission.
-    const approvedKeys = new Set<string>();
+    const latestApprovedByKey = new Map<string, number>();
     for (const row of rows) {
       if (String(row.status || '') === 'approved') {
         const key = `${String(row.project_id || '')}::${String(row.jira_story_key || '')}`;
-        approvedKeys.add(key);
+        const sentAt = new Date(String(row.sent_date || '')).getTime();
+        if (!Number.isNaN(sentAt)) {
+          const currentLatest = latestApprovedByKey.get(key) || 0;
+          if (sentAt > currentLatest) {
+            latestApprovedByKey.set(key, sentAt);
+          }
+        }
       }
     }
 
@@ -1296,7 +1312,15 @@ signoffRouter.get('/submissions/my/:userId', async (req: Request, res: Response)
         return true;
       }
       const key = `${String(row.project_id || '')}::${String(row.jira_story_key || '')}`;
-      return !approvedKeys.has(key);
+      const latestApprovedAt = latestApprovedByKey.get(key);
+      if (!latestApprovedAt) {
+        return true;
+      }
+      const rejectedSentAt = new Date(String(row.sent_date || '')).getTime();
+      if (Number.isNaN(rejectedSentAt)) {
+        return true;
+      }
+      return rejectedSentAt >= latestApprovedAt;
     });
 
     const filteredRows = status
