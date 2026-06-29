@@ -132,6 +132,30 @@ function isTransientAiError(error: unknown): boolean {
   return transientMarkers.some((marker) => message.includes(marker));
 }
 
+/**
+ * Normalize signoff_response to short database-safe value
+ * Maps long option text to short canonical form for VARCHAR(50) column
+ */
+export function normalizeSignoffResponse(value: string | unknown): string {
+  const text = String(value || '').trim().toLowerCase();
+  
+  // Map long option text to short canonical values
+  if (text.includes('accepted') && !text.includes('not')) {
+    return 'Accepted';
+  }
+  if (text.includes('not accepted') || text.includes('not accepted')) {
+    return 'Not Accepted';
+  }
+  if (text.includes('provisional')) {
+    return 'Provisional';
+  }
+  
+  // Fallback to first word or default
+  const words = text.split(/\s+/);
+  const first = words[0] || 'Accepted';
+  return first.charAt(0).toUpperCase() + first.slice(1);
+}
+
 const QUESTION_GENERATION_SYSTEM_PROMPT =
   'You are a QA process assistant helping generate a sign-off document. Generate targeted questions to gather the required information. Be concise and professional. Return a JSON object with a "questions" array.';
 
@@ -481,6 +505,13 @@ const TEMPLATE_FIELDS: TemplateField[] = [
 
 const TEMPLATE_PATH = path.resolve(process.cwd(), '..', 'Sign-off.docx');
 
+// Fields that MUST ALWAYS have questions - user input is required
+const MANDATORY_QUESTION_FIELDS = new Set([
+  'applications_under_test',
+  'testing_phases',
+  'signoff_response',
+]);
+
 function extractTemplatePlaceholders(): Set<string> {
   try {
     const templateContent = fs.readFileSync(TEMPLATE_PATH);
@@ -530,9 +561,28 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
   if (jiraData.attachments?.length) populatedFields.add('test_evidences');
   if (jiraData.inScopeItems) populatedFields.add('in_scope_items');
 
-  // Filter to only unpopulated fields
+  // Filter to only unpopulated fields, but ALWAYS include mandatory question fields
   const activeFields = resolveActiveTemplateFields();
-  const missingFields = activeFields.filter(f => !populatedFields.has(f.name));
+  let missingFields = activeFields.filter(f => 
+    !populatedFields.has(f.name) || MANDATORY_QUESTION_FIELDS.has(f.name)
+  );
+  
+  // MANDATORY RULE: Add mandatory fields that are not in template to missingFields
+  for (const fieldName of MANDATORY_QUESTION_FIELDS) {
+    if (!missingFields.find(f => f.name === fieldName)) {
+      const templateField = TEMPLATE_FIELDS.find(f => f.name === fieldName);
+      if (templateField) {
+        missingFields.push(templateField);
+      }
+    }
+  }
+  
+  logger.info('[AI] Missing fields to ask about', {
+    count: missingFields.length,
+    fields: missingFields.map(f => f.name),
+    mandatoryFieldsIncluded: missingFields.filter(f => MANDATORY_QUESTION_FIELDS.has(f.name)).map(f => f.name),
+  });
+  
   const autoFilledFromJira = Math.max(activeFields.length - missingFields.length, 0);
   const modelName = process.env.COPILOT_MODEL || 'gpt-4o';
 
@@ -545,8 +595,9 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
     logger.info('[AI] Response received', { modelUsed, responseLength: content?.length || 0 });
     if (!content) {
       logger.warn('[AI] Empty response, using fallback', { modelName });
+      const fallbackQs = generateFallbackQuestions(missingFields);
       const questions = withQuestionMeta(
-        generateFallbackQuestions(missingFields),
+        ensureMandatoryQuestions(fallbackQs, missingFields),
         'fallback',
         'rule-engine',
         'ai_empty_response'
@@ -564,8 +615,9 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
         modelName,
         responsePreview: String(content).slice(0, 240),
       });
+      const fallbackQs = generateFallbackQuestions(missingFields);
       const questions = withQuestionMeta(
-        generateFallbackQuestions(missingFields),
+        ensureMandatoryQuestions(fallbackQs, missingFields),
         'fallback',
         'rule-engine',
         'ai_invalid_json'
@@ -578,9 +630,10 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
 
     const parsed = JSON.parse(jsonMatch[0]);
     const questions = normalizeAndCompleteQuestions(parsed.questions, missingFields, modelUsed);
+    const validatedQuestions = ensureMandatoryQuestions(questions, missingFields);
     return {
-      questions,
-      aiSummary: buildQuestionGenerationSummary(activeFields.length, autoFilledFromJira, questions),
+      questions: validatedQuestions,
+      aiSummary: buildQuestionGenerationSummary(activeFields.length, autoFilledFromJira, validatedQuestions),
     };
   } catch (aiError) {
     const reason = isTransientAiError(aiError) ? 'ai_transient_failure' : 'ai_request_failed';
@@ -590,8 +643,9 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
       modelName,
       error: aiError,
     });
+    const fallbackQs = generateFallbackQuestions(missingFields);
     const questions = withQuestionMeta(
-      generateFallbackQuestions(missingFields),
+      ensureMandatoryQuestions(fallbackQs, missingFields),
       'fallback',
       'rule-engine',
       reason
@@ -641,6 +695,37 @@ function withQuestionMeta(
       autoFilledFrom: 'none',
     },
   }));
+}
+
+function ensureMandatoryQuestions(
+  questions: GeneratedQuestion[],
+  missingFields: TemplateField[]
+): GeneratedQuestion[] {
+  // Check if all mandatory fields have questions
+  const questionsByField = new Map(questions.map(q => [q.fieldMapping, q]));
+  const fallbackQuestions = generateFallbackQuestions(missingFields);
+  const fallbackByField = new Map(fallbackQuestions.map(q => [q.fieldMapping, q]));
+  
+  for (const fieldName of MANDATORY_QUESTION_FIELDS) {
+    if (!questionsByField.has(fieldName) && fallbackByField.has(fieldName)) {
+      const fallback = fallbackByField.get(fieldName)!;
+      logger.info('[AI] Mandatory question missing, injecting fallback', {
+        fieldName,
+        questionId: fallback.id,
+      });
+      questions.push({
+        ...fallback,
+        meta: {
+          source: 'fallback',
+          generatedBy: 'rule-engine',
+          reason: 'mandatory_field_enforcement',
+          autoFilledFrom: 'none',
+        },
+      });
+    }
+  }
+  
+  return questions;
 }
 
 function normalizeAndCompleteQuestions(
@@ -729,6 +814,34 @@ function normalizeAndCompleteQuestions(
     }
   }
 
+  // MANDATORY RULE: Ensure all mandatory question fields have questions
+  for (const field of missingFields) {
+    if (MANDATORY_QUESTION_FIELDS.has(field.name) && !resolvedByField.has(field.name)) {
+      const fallback = fallbackQuestions.find(q => q.fieldMapping === field.name);
+      if (fallback) {
+        const fallbackId = String(fallback.id || '').trim() || `q_${field.name}`;
+        const uniqueFallbackId = usedQuestionIds.has(fallbackId)
+          ? `${fallbackId}_mandatory_${field.name}`
+          : fallbackId;
+        logger.warn('[AI] Mandatory field missing from AI+fallback, forcing rule-based question', {
+          fieldName: field.name,
+          questionId: uniqueFallbackId,
+        });
+        resolvedByField.set(field.name, {
+          ...fallback,
+          id: uniqueFallbackId,
+          meta: {
+            source: 'fallback',
+            generatedBy: 'rule-engine',
+            reason: 'mandatory_field_enforcement',
+            autoFilledFrom: 'none',
+          },
+        });
+        usedQuestionIds.add(uniqueFallbackId);
+      }
+    }
+  }
+
   return missingFields
     .map((field) => resolvedByField.get(field.name))
     .filter((question): question is GeneratedQuestion => Boolean(question));
@@ -759,7 +872,10 @@ The following fields are ALREADY auto-populated from Jira (DO NOT ask about thes
 - Project Description (from Jira context)
 - Defect Matrix (from linked defects)
 
-IMPORTANT: You MUST ask for:
+IMPORTANT: You MUST ask for these fields (always required, never skip):
+- Applications/Devices Under Test (which apps/systems were tested - required for every sign-off)
+- Testing Phases performed (System, Integration, Security, etc. - required for every sign-off)
+- Sign-off Response/Recommendation (Accepted, Not Accepted, or Provisional - required for every sign-off)
 - Project PRJ ID (the PRJ number like PRJ01974, NOT the Jira key)
 - Reference Document title/hyperlink text (if user has one; otherwise allow NA)
 - Document Owner (owner of the reference document listed in the Reference Documents table)
@@ -946,10 +1062,25 @@ export function generateFallbackQuestionsFromRoute(jiraData: JiraFetchedData): Q
   if (jiraData.attachments?.length) populatedFields.add('test_evidences');
 
   const activeFields = resolveActiveTemplateFields();
-  const missingFields = activeFields.filter(f => !populatedFields.has(f.name));
+  // Include mandatory fields even if already populated - they always need user input
+  let missingFields = activeFields.filter(f => 
+    !populatedFields.has(f.name) || MANDATORY_QUESTION_FIELDS.has(f.name)
+  );
+  
+  // MANDATORY RULE: Add mandatory fields that are not in template to missingFields
+  for (const fieldName of MANDATORY_QUESTION_FIELDS) {
+    if (!missingFields.find(f => f.name === fieldName)) {
+      const templateField = TEMPLATE_FIELDS.find(f => f.name === fieldName);
+      if (templateField) {
+        missingFields.push(templateField);
+      }
+    }
+  }
+  
   const autoFilledFromJira = Math.max(activeFields.length - missingFields.length, 0);
+  const fallbackQs = generateFallbackQuestions(missingFields);
   const questions = withQuestionMeta(
-    generateFallbackQuestions(missingFields),
+    ensureMandatoryQuestions(fallbackQs, missingFields),
     'fallback',
     'rule-engine',
     'route_level_fallback'

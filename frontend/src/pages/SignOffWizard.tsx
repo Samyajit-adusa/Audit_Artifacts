@@ -58,6 +58,13 @@ interface Approver {
 
 type WizardStep = 'jira' | 'questions' | 'approvers' | 'review' | 'complete'
 
+// Mapping from normalized DB values to full display text
+const SIGNOFF_RESPONSE_LABELS: Record<string, string> = {
+  'Accepted': 'QA Signed off and Accepted',
+  'Not Accepted': 'No QA Sign-off - Not Accepted until issues below are addressed',
+  'Provisional': 'QA Sign-off Provisional - Accepted provided issues below are addressed',
+};
+
 const CATEGORY_LABELS: Record<string, string> = {
   project_info: 'Project Information',
   testing_phases: 'Testing Coverage',
