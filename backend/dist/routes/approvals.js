@@ -636,6 +636,13 @@ exports.approvalsRouter.post('/:approvalId/reject', async (req, res) => {
             if (docResult.rows.length > 0) {
                 const doc = docResult.rows[0];
                 const ccEmails = parseCcEmails(doc.cc_emails);
+                const approversResult = await (0, db_mysql_1.query)(`SELECT u.email
+   FROM approvals a
+   JOIN users u ON a.approver_id = u.id
+   WHERE a.signoff_document_id = ?`, [approval.signoff_document_id]);
+                const approverEmails = approversResult.rows
+                    .map((row) => row.email)
+                    .filter(Boolean);
                 let originalMessageId = String(doc.thread_message_id || '');
                 if (!originalMessageId) {
                     originalMessageId = String(approval.message_id || '');
@@ -658,7 +665,7 @@ exports.approvalsRouter.post('/:approvalId/reject', async (req, res) => {
                 }
                 if (doc.creator_email) {
                     try {
-                        const emailResult = await (0, emailService_1.sendRejectionNotification)(doc.creator_email, doc.creator_name || 'Requester', approverName, doc.project_title, comments, originalMessageId, checklist.map((item) => item.text), approverSignature, ccEmails);
+                        const emailResult = await (0, emailService_1.sendRejectionNotification)(approverEmails, doc.creator_email, doc.creator_name || 'Requester', approverName, doc.project_title, comments, originalMessageId, checklist.map((item) => item.text), approverSignature, ccEmails);
                         console.log('[Approvals] Rejection notification sent to creator:', doc.creator_email, 'messageId:', emailResult.messageId, 'threadedTo:', originalMessageId || '(new thread)');
                         (0, auditService_1.logAuditEvent)({
                             eventType: 'approval.rejection-notification-sent',

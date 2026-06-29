@@ -51,6 +51,11 @@ export interface ResubmissionChecklistResult {
     usedAI: boolean;
     modelUsed?: string;
 }
+/**
+ * Normalize signoff_response to short database-safe value
+ * Maps long option text to short canonical form for VARCHAR(50) column
+ */
+export declare function normalizeSignoffResponse(value: string | unknown): string;
 export declare function generateResubmissionUpdateChecklist(input: ResubmissionChecklistInput): Promise<ResubmissionChecklistResult>;
 export interface SignoffDraftPayload {
     projectTitle: string;

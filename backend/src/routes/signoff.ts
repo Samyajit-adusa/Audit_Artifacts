@@ -11,7 +11,6 @@ import {
   generateStructuredSignoffPayload,
   refineNarrativesForTemplate,
   validateSignoffPayload,
-  normalizeSignoffResponse,
 } from '../services/aiService';
 import { generateSignOffDocument } from '../services/documentService';
 import { sendApprovalRequest, sendResubmissionEmail } from '../services/emailService';
@@ -580,7 +579,7 @@ signoffRouter.post('/generate', async (req: Request, res: Response) => {
         preparedFormData.projectTitle, preparedFormData.projectPrjId, preparedFormData.projectReleaseName,
         preparedFormData.sprintName, preparedFormData.projectDescription, JSON.stringify(preparedFormData.applicationsUnderTest || []),
         JSON.stringify(preparedFormData.testingPhases || {}), JSON.stringify(preparedFormData.deliverablesCompleted || []),
-        preparedFormData.inScopeItems, preparedFormData.outOfScopeItems, normalizeSignoffResponse(preparedFormData.signoffResponse),
+        preparedFormData.inScopeItems, preparedFormData.outOfScopeItems, preparedFormData.signoffResponse,
         preparedFormData.outstandingIssues, normalizedComments,
         JSON.stringify(preparedFormData.exitCriteria || []), JSON.stringify(preparedFormData.defectMatrix || {}),
         preparedFormData.testEvidences, preparedFormData.defectSummary, preparedFormData.executionReportLink, risk.level,

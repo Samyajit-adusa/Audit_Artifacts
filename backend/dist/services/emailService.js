@@ -233,7 +233,7 @@ async function sendApprovalRequest(approverEmails, approverNames, projectTitle, 
     const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
       <h2 style="color: #2563eb;">QA Sign-Off Approval Request</h2>
-      <p>Hello,</p>
+      <p>Hello,${approverNames.join(', ')}</p>
       <p>A QA Sign-Off document has been generated for <strong>${projectTitle}</strong> and requires your approval.</p>
       <p>Please review the attached document and approve or reject using the link below:</p>
       <a href="${approvalLink}" style="display: inline-block; padding: 12px 24px; background-color: #2563eb; color: white; text-decoration: none; border-radius: 6px; margin: 16px 0;">
@@ -277,8 +277,8 @@ async function sendApprovalNotification(approverEmails, creatorEmail, creatorNam
     ]);
     const result = await sendEmail({
         to: [creatorEmail],
-        cc: ccEmails,
-        subject: `[Approved] QA Sign-Off - ${projectTitle}`,
+        cc: mergedCc,
+        subject: `[Action Required] QA Sign-Off Approval - ${projectTitle}`,
         html,
         ...buildThreadHeaders(inReplyToMessageId),
     });
@@ -291,7 +291,7 @@ async function sendApprovalNotification(approverEmails, creatorEmail, creatorNam
     // });
     return result;
 }
-async function sendRejectionNotification(creatorEmail, creatorName, approverName, projectTitle, rejectionComments, inReplyToMessageId, checklistItems, approverSignature, ccEmails) {
+async function sendRejectionNotification(approverEmails, creatorEmail, creatorName, approverName, projectTitle, rejectionComments, inReplyToMessageId, checklistItems, approverSignature, ccEmails) {
     const checklistHtml = checklistItems && checklistItems.length > 0
         ? `<p><strong>Resubmission Checklist:</strong></p><ul>${checklistItems.map((item) => `<li>${item}</li>`).join('')}</ul>`
         : '';
@@ -311,10 +311,14 @@ async function sendRejectionNotification(creatorEmail, creatorName, approverName
       <p style="color: #9ca3af; font-size: 12px;">This is an automated message from the QA Sign-Off Automation System.</p>
     </div>
   `;
+    const mergedCc = normalizeEmailList([
+        ...approverEmails,
+        ...(ccEmails || [])
+    ]);
     const result = await sendEmail({
         to: [creatorEmail],
-        cc: ccEmails,
-        subject: `Re: [Action Required] QA Sign-Off Approval - ${projectTitle}`,
+        cc: mergedCc,
+        subject: `[Action Required] QA Sign-Off Approval - ${projectTitle}`,
         html,
         ...buildThreadHeaders(inReplyToMessageId),
     });

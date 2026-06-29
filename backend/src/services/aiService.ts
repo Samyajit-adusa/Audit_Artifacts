@@ -563,6 +563,10 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
 
   // Filter to only unpopulated fields, but ALWAYS include mandatory question fields
   const activeFields = resolveActiveTemplateFields();
+  
+  // Calculate how many fields were auto-filled from Jira (from activeFields only)
+  const autoFilledFromJira = activeFields.filter(f => populatedFields.has(f.name)).length;
+  
   let missingFields = activeFields.filter(f => 
     !populatedFields.has(f.name) || MANDATORY_QUESTION_FIELDS.has(f.name)
   );
@@ -583,7 +587,6 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
     mandatoryFieldsIncluded: missingFields.filter(f => MANDATORY_QUESTION_FIELDS.has(f.name)).map(f => f.name),
   });
   
-  const autoFilledFromJira = Math.max(activeFields.length - missingFields.length, 0);
   const modelName = process.env.COPILOT_MODEL || 'gpt-4o';
 
   // Use AI to generate context-aware questions
@@ -1062,6 +1065,10 @@ export function generateFallbackQuestionsFromRoute(jiraData: JiraFetchedData): Q
   if (jiraData.attachments?.length) populatedFields.add('test_evidences');
 
   const activeFields = resolveActiveTemplateFields();
+  
+  // Calculate how many fields were auto-filled from Jira (from activeFields only)
+  const autoFilledFromJira = activeFields.filter(f => populatedFields.has(f.name)).length;
+  
   // Include mandatory fields even if already populated - they always need user input
   let missingFields = activeFields.filter(f => 
     !populatedFields.has(f.name) || MANDATORY_QUESTION_FIELDS.has(f.name)
@@ -1077,7 +1084,6 @@ export function generateFallbackQuestionsFromRoute(jiraData: JiraFetchedData): Q
     }
   }
   
-  const autoFilledFromJira = Math.max(activeFields.length - missingFields.length, 0);
   const fallbackQs = generateFallbackQuestions(missingFields);
   const questions = withQuestionMeta(
     ensureMandatoryQuestions(fallbackQs, missingFields),
@@ -1281,6 +1287,11 @@ export async function generateStructuredSignoffPayload(
 
 export function validateSignoffPayload(payload: Record<string, unknown>): SignoffValidationResult {
   const normalized = mergeDraftWithExisting(buildBaseDraftFromJira({}), payload);
+  
+  // Normalize signoffResponse to short form for database
+  const normalizedResponse = normalizeSignoffResponse(normalized.signoffResponse);
+  normalized.signoffResponse = normalizedResponse;
+  
   const errors: string[] = [];
 
   const mustBeNonEmpty = [
@@ -1314,14 +1325,15 @@ export function validateSignoffPayload(payload: Record<string, unknown>): Signof
     errors.push('exitCriteria must contain at least one entry');
   }
 
+  // Accept normalized short forms: Accepted, Not Accepted, Provisional
   const allowedResponses = new Set([
-    'QA Signed off and Accepted',
-    'No QA Sign-off - Not Accepted until issues below are addressed',
-    'QA Sign-off Provisional - Accepted provided issues below are addressed',
+    'Accepted',
+    'Not Accepted',
+    'Provisional',
   ]);
 
   if (!allowedResponses.has(normalized.signoffResponse)) {
-    errors.push('signoffResponse must be one of the allowed options');
+    errors.push(`signoffResponse must be one of: ${Array.from(allowedResponses).join(', ')}`);
   }
 
   return {

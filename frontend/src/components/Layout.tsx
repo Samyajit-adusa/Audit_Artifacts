@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { LayoutDashboard, FileCheck, ClipboardCheck, Send, ChartNoAxesCombined, ShieldCheck, UserCheck, LogOut, Signature } from 'lucide-react'
+import { LayoutDashboard, FileCheck, ClipboardCheck, Send, ChartNoAxesCombined, ShieldCheck, UserCheck, LogOut, Signature, Settings } from 'lucide-react'
 import axios from 'axios'
 
 interface LayoutProps {
@@ -105,6 +105,7 @@ export default function Layout({ children }: LayoutProps) {
     { path: '/executive', label: 'Executive Dashboard', icon: ChartNoAxesCombined },
     { path: '/tracker', label: 'Approval Tracker', icon: ClipboardCheck },
     { path: '/submissions', label: 'My Submissions', icon: Send },
+    { path: '/profile', label: 'Profile', icon: Settings },
     { path: '/users', label: 'User Management', icon: ShieldCheck },
   ]
 

@@ -931,9 +931,10 @@ exports.signoffRouter.get('/', async (req, res) => {
                 conditions.push(`sd.id IN (SELECT signoff_document_id FROM approvals WHERE approver_id = $${params.length + 1})`);
                 params.push(approverId);
             }
+            // If no approverId specified, admins see all documents
         }
         else {
-            // Non-admin users only see signoffs assigned to themselves.
+            // Non-admin approvers only see documents assigned to themselves
             conditions.push(`sd.id IN (SELECT signoff_document_id FROM approvals WHERE approver_id = $${params.length + 1})`);
             params.push(requester.id);
         }
@@ -952,7 +953,7 @@ exports.signoffRouter.get('/resubmission-context/:signoffId', async (req, res) =
     try {
         const { signoffId } = req.params;
         const userId = String(req.query.userId || '');
-        const sourceResult = await (0, db_mysql_1.query)(`SELECT id, created_by, status
+        const sourceResult = await (0, db_mysql_1.query)(`SELECT id, created_by, status, cc_emails
        FROM signoff_documents
        WHERE id = ?`, [signoffId]);
         if (sourceResult.rows.length === 0) {
@@ -986,9 +987,19 @@ exports.signoffRouter.get('/resubmission-context/:signoffId', async (req, res) =
             const submissionRows = submissionResult.rows;
             threadMessageId = String(submissionRows[0]?.message_id || '');
         }
+        let ccEmailsList = [];
+        try {
+            const rawCcEmails = String(source.cc_emails || '[]');
+            const parsed = JSON.parse(rawCcEmails);
+            ccEmailsList = Array.isArray(parsed) ? parsed : [];
+        }
+        catch {
+            ccEmailsList = [];
+        }
         res.json({
             sourceStatus: String(source.status || ''),
             approvers,
+            ccEmails: ccEmailsList,
             threadMessageId,
         });
     }
@@ -1070,13 +1081,19 @@ exports.signoffRouter.get('/submissions/my/:userId', async (req, res) => {
         sql += ' ORDER BY s.sent_date DESC';
         const result = await (0, db_mysql_1.query)(sql, params);
         const rows = result.rows;
-        // If a submission was later approved for the same story/project, suppress older rejected rows
+        // If a submission was later approved for the same story/project, suppress only older rejected rows
         // so the user does not keep seeing stale rejection entries after successful resubmission.
-        const approvedKeys = new Set();
+        const latestApprovedByKey = new Map();
         for (const row of rows) {
             if (String(row.status || '') === 'approved') {
                 const key = `${String(row.project_id || '')}::${String(row.jira_story_key || '')}`;
-                approvedKeys.add(key);
+                const sentAt = new Date(String(row.sent_date || '')).getTime();
+                if (!Number.isNaN(sentAt)) {
+                    const currentLatest = latestApprovedByKey.get(key) || 0;
+                    if (sentAt > currentLatest) {
+                        latestApprovedByKey.set(key, sentAt);
+                    }
+                }
             }
         }
         const normalizedRows = rows.filter((row) => {
@@ -1084,12 +1101,34 @@ exports.signoffRouter.get('/submissions/my/:userId', async (req, res) => {
                 return true;
             }
             const key = `${String(row.project_id || '')}::${String(row.jira_story_key || '')}`;
-            return !approvedKeys.has(key);
+            const latestApprovedAt = latestApprovedByKey.get(key);
+            if (!latestApprovedAt) {
+                return true;
+            }
+            const rejectedSentAt = new Date(String(row.sent_date || '')).getTime();
+            if (Number.isNaN(rejectedSentAt)) {
+                return true;
+            }
+            return rejectedSentAt >= latestApprovedAt;
         });
         const filteredRows = status
             ? normalizedRows.filter((row) => String(row.status || '') === String(status))
             : normalizedRows;
-        res.json(filteredRows);
+        // submissions table stores one row per approver; My Submissions should show one row per sign-off.
+        // Rows are already sorted by sent_date DESC, so keep the first (latest) row per signoff_document_id.
+        const uniqueBySignoff = new Set();
+        const deduplicatedRows = filteredRows.filter((row) => {
+            const signoffDocumentId = String(row.signoff_document_id || '').trim();
+            if (!signoffDocumentId) {
+                return false;
+            }
+            if (uniqueBySignoff.has(signoffDocumentId)) {
+                return false;
+            }
+            uniqueBySignoff.add(signoffDocumentId);
+            return true;
+        });
+        res.json(deduplicatedRows);
     }
     catch (error) {
         console.error('Error fetching user submissions:', error);

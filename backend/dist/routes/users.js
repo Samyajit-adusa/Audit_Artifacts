@@ -85,6 +85,77 @@ exports.usersRouter.get('/approver-directory', async (_req, res) => {
         res.status(500).json({ error: 'Failed to fetch approver directory' });
     }
 });
+// GET current user's full profile (supports switched user context)
+exports.usersRouter.get('/me', async (req, res) => {
+    try {
+        const requesterId = await resolveSelfUserId(req);
+        if (!requesterId) {
+            return res.status(404).json({ error: 'No user found' });
+        }
+        const result = await (0, db_mysql_1.query)(`SELECT id, name, email, role, department, email_signature, is_active, created_at
+       FROM users
+       WHERE id = ?
+       LIMIT 1`, [requesterId]);
+        if (result.rows.length === 0) {
+            return res.status(404).json({ error: 'User not found' });
+        }
+        res.json(result.rows[0]);
+    }
+    catch (error) {
+        console.error('Error fetching user profile:', error);
+        return res.status(500).json({ error: 'Failed to fetch user profile' });
+    }
+});
+// PUT current user's profile (supports switched user context)
+exports.usersRouter.put('/me', async (req, res) => {
+    try {
+        const requesterId = await resolveSelfUserId(req);
+        if (!requesterId) {
+            return res.status(404).json({ error: 'No user found' });
+        }
+        const { name, email_signature, department } = req.body;
+        const updates = [];
+        const values = [];
+        if (name !== undefined) {
+            const normalizedName = String(name).trim();
+            if (!normalizedName) {
+                return res.status(400).json({ error: 'Name cannot be empty' });
+            }
+            updates.push('name = ?');
+            values.push(normalizedName);
+        }
+        if (email_signature !== undefined) {
+            const signature = String(email_signature).trim();
+            if (signature.length > 4000) {
+                return res.status(400).json({ error: 'Signature is too long (max 4000 characters)' });
+            }
+            updates.push('email_signature = ?');
+            values.push(signature);
+        }
+        if (department !== undefined) {
+            const normalizedDept = String(department).trim() || null;
+            updates.push('department = ?');
+            values.push(normalizedDept);
+        }
+        if (updates.length === 0) {
+            return res.status(400).json({ error: 'No fields to update' });
+        }
+        values.push(requesterId);
+        const updateQuery = `UPDATE users SET ${updates.join(', ')} WHERE id = ?`;
+        await (0, db_mysql_1.query)(updateQuery, values);
+        const result = await (0, db_mysql_1.query)(`SELECT id, name, email, role, department, email_signature, is_active, created_at
+       FROM users
+       WHERE id = ?`, [requesterId]);
+        if (result.rows.length === 0) {
+            return res.status(404).json({ error: 'User not found' });
+        }
+        return res.json(result.rows[0]);
+    }
+    catch (error) {
+        console.error('Error updating user profile:', error);
+        return res.status(500).json({ error: 'Failed to update user profile' });
+    }
+});
 // GET current user's email signature (supports switched user context)
 exports.usersRouter.get('/me/signature', async (req, res) => {
     try {
