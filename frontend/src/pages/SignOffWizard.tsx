@@ -477,7 +477,7 @@ export default function SignOffWizard() {
       const formData = buildFormDataFromCurrentInputs()
       console.log('[SignOff] Generating with formData:', formData)
 
-      await axios.post('/api/signoff/generate', {
+      const generateResponse = await axios.post('/api/signoff/generate', {
         projectId,
         userId: currentUserId,
         jiraStoryKey: fetchedStories.length > 1 ? fetchedStories.map(s => s.key).join(', ') : jiraData?.key,
@@ -487,6 +487,24 @@ export default function SignOffWizard() {
         resubmissionFromSignoffId: resubmitFrom || undefined,
         ccEmails: uniqueCcEmails,
       })
+
+      const signoffId = generateResponse.data?.signoff?.id
+
+      // Auto-upload to SharePoint
+      if (signoffId) {
+        try {
+          console.log('[SignOff] Auto-uploading to SharePoint:', signoffId)
+          const uploadResult = await axios.post(
+            `/api/signoff/document/${signoffId}/upload-sharepoint?userId=${encodeURIComponent(currentUserId)}`
+          )
+          console.log('[SignOff] Document successfully uploaded to SharePoint:', uploadResult.data.webUrl)
+        } catch (uploadError: any) {
+          console.warn('[SignOff] Failed to auto-upload to SharePoint (non-blocking):', uploadError.response?.data?.error || uploadError.message)
+          // Don't fail the entire workflow if SharePoint upload fails
+        }
+      } else {
+        console.warn('[SignOff] No signoff ID received from server, skipping SharePoint upload')
+      }
 
       setStep('complete')
     } catch (error: unknown) {

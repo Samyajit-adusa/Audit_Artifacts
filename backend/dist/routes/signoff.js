@@ -51,6 +51,7 @@ const projectJiraMapping_1 = require("../services/projectJiraMapping");
 const riskService_1 = require("../services/riskService");
 const auditService_1 = require("../services/auditService");
 const logger_1 = require("../services/logger");
+const sharepointService_1 = require("../services/sharepointService");
 exports.signoffRouter = (0, express_1.Router)();
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/i;
 function normalizeCcEmails(value) {
@@ -1182,6 +1183,199 @@ exports.signoffRouter.get('/document/:signoffId/download', async (req, res) => {
     catch (error) {
         console.error('Error downloading document:', error);
         res.status(500).json({ error: 'Failed to download document' });
+    }
+});
+// POST - Upload sign-off document to SharePoint
+exports.signoffRouter.post('/document/:signoffId/upload-sharepoint', async (req, res) => {
+    try {
+        const { signoffId } = req.params;
+        const requester = await resolveRequester(req);
+        if (!requester) {
+            return res.status(401).json({ error: 'userId is required' });
+        }
+        if (!(await canAccessSignoff(signoffId, requester))) {
+            (0, auditService_1.logAuditEvent)({
+                eventType: 'signoff.sharepoint-upload-denied',
+                entityType: 'signoff_document',
+                entityId: signoffId,
+                actorId: requester.id,
+                metadata: {
+                    reason: 'not-authorized',
+                },
+            });
+            return res.status(403).json({ error: 'Not authorized to upload this document' });
+        }
+        // Check if SharePoint service is configured
+        const sharepointService = (0, sharepointService_1.initializeSharePointService)();
+        if (!sharepointService) {
+            return res.status(503).json({ error: 'SharePoint service not configured' });
+        }
+        // Get document info
+        const result = await (0, db_mysql_1.query)(`SELECT document_path, project_title, sharepoint_url, sharepoint_uploaded_at FROM signoff_documents WHERE id = ?`, [signoffId]);
+        if (result.rows.length === 0) {
+            return res.status(404).json({ error: 'Sign-off document not found' });
+        }
+        const doc = result.rows[0];
+        const filePath = doc.document_path;
+        if (!fs_1.default.existsSync(filePath)) {
+            return res.status(404).json({ error: 'Document file not found on disk' });
+        }
+        // If already uploaded within the last hour, return cached URL
+        if (doc.sharepoint_url && doc.sharepoint_uploaded_at) {
+            const hourAgo = new Date(Date.now() - 3600000);
+            if (new Date(doc.sharepoint_uploaded_at) > hourAgo) {
+                (0, auditService_1.logAuditEvent)({
+                    eventType: 'signoff.sharepoint-upload-cached',
+                    entityType: 'signoff_document',
+                    entityId: signoffId,
+                    actorId: requester.id,
+                    metadata: {
+                        url: doc.sharepoint_url,
+                    },
+                });
+                return res.json({
+                    success: true,
+                    webUrl: doc.sharepoint_url,
+                    cached: true,
+                    message: 'Using previously uploaded document',
+                });
+            }
+        }
+        // Upload to SharePoint
+        const fileName = `SignOff_${doc.project_title.replace(/[^a-zA-Z0-9-_]/g, '_')}.docx`;
+        const uploadResult = await sharepointService.uploadDocument(filePath, undefined, fileName);
+        if (!uploadResult.success) {
+            console.error('[SharePoint Upload] Failed:', uploadResult.error);
+            (0, auditService_1.logAuditEvent)({
+                eventType: 'signoff.sharepoint-upload-failed',
+                entityType: 'signoff_document',
+                entityId: signoffId,
+                actorId: requester.id,
+                metadata: {
+                    error: uploadResult.error,
+                },
+            });
+            return res.status(500).json({
+                success: false,
+                error: uploadResult.error || 'Failed to upload to SharePoint',
+            });
+        }
+        const pdfBaseName = path_1.default.parse(fileName).name;
+        let pdfUploadResult = {
+            success: false,
+            error: 'Unable to create PDF copy',
+        };
+        if (uploadResult.driveId && uploadResult.itemId) {
+            const graphPdfResult = await sharepointService.uploadPdfCopyFromUploadedDocx(uploadResult.driveId, uploadResult.itemId, `${pdfBaseName}.pdf`);
+            if (graphPdfResult.success) {
+                pdfUploadResult = graphPdfResult;
+            }
+            else {
+                console.warn('[SharePoint Upload] Graph-based PDF conversion failed; falling back to local conversion:', graphPdfResult.error);
+                pdfUploadResult = await sharepointService.uploadPdfCopyFromDocx(filePath, undefined, pdfBaseName);
+            }
+        }
+        else {
+            pdfUploadResult = await sharepointService.uploadPdfCopyFromDocx(filePath, undefined, pdfBaseName);
+        }
+        const pdfSucceeded = Boolean(pdfUploadResult.success);
+        const sharepointUploadStatus = pdfSucceeded ? 'success' : 'docx_only';
+        if (!pdfSucceeded) {
+            console.error('[SharePoint Upload] PDF copy upload failed:', pdfUploadResult.error);
+            (0, auditService_1.logAuditEvent)({
+                eventType: 'signoff.sharepoint-upload-pdf-failed',
+                entityType: 'signoff_document',
+                entityId: signoffId,
+                actorId: requester.id,
+                metadata: {
+                    docxUrl: uploadResult.webUrl,
+                    error: pdfUploadResult.error,
+                },
+            });
+        }
+        // Update database with SharePoint URL
+        await (0, db_mysql_1.query)(`UPDATE signoff_documents SET sharepoint_url = ?, sharepoint_uploaded_at = NOW(), sharepoint_upload_status = ? WHERE id = ?`, [uploadResult.webUrl, sharepointUploadStatus, signoffId]);
+        (0, auditService_1.logAuditEvent)({
+            eventType: 'signoff.sharepoint-uploaded',
+            entityType: 'signoff_document',
+            entityId: signoffId,
+            actorId: requester.id,
+            metadata: {
+                url: uploadResult.webUrl,
+                fileName: uploadResult.name,
+                pdfUrl: pdfUploadResult.webUrl || null,
+                pdfFileName: pdfUploadResult.name || null,
+                pdfStatus: pdfSucceeded ? 'success' : 'failed',
+                pdfError: pdfSucceeded ? null : pdfUploadResult.error,
+            },
+        });
+        return res.json({
+            success: true,
+            webUrl: uploadResult.webUrl,
+            fileName: uploadResult.name,
+            pdfWebUrl: pdfUploadResult.webUrl,
+            pdfFileName: pdfUploadResult.name,
+            pdfUploadSuccess: pdfSucceeded,
+            pdfError: pdfSucceeded ? undefined : (pdfUploadResult.error || 'PDF conversion/upload failed'),
+            message: pdfSucceeded
+                ? 'DOCX and PDF copies uploaded to SharePoint successfully'
+                : 'DOCX uploaded successfully. PDF conversion/upload failed.',
+        });
+    }
+    catch (error) {
+        console.error('Error uploading to SharePoint:', error);
+        res.status(500).json({ error: 'Failed to upload document to SharePoint' });
+    }
+});
+// GET - SharePoint folder URLs (derived from current backend env/config)
+exports.signoffRouter.get('/sharepoint/folders', async (req, res) => {
+    try {
+        const requester = await resolveRequester(req);
+        if (!requester) {
+            return res.status(401).json({ error: 'userId is required' });
+        }
+        const sharepointService = (0, sharepointService_1.initializeSharePointService)();
+        if (!sharepointService) {
+            return res.status(503).json({ error: 'SharePoint service not configured' });
+        }
+        const urls = await sharepointService.getConfiguredFolderUrls();
+        return res.json(urls);
+    }
+    catch (error) {
+        console.error('Error getting SharePoint folder URLs:', error);
+        return res.status(500).json({ error: 'Failed to resolve SharePoint folder URLs' });
+    }
+});
+// GET - Get SharePoint URL for a document
+exports.signoffRouter.get('/document/:signoffId/sharepoint-url', async (req, res) => {
+    try {
+        const { signoffId } = req.params;
+        const requester = await resolveRequester(req);
+        if (!requester) {
+            return res.status(401).json({ error: 'userId is required' });
+        }
+        if (!(await canAccessSignoff(signoffId, requester))) {
+            return res.status(403).json({ error: 'Not authorized to access this document' });
+        }
+        const result = await (0, db_mysql_1.query)(`SELECT sharepoint_url, sharepoint_uploaded_at FROM signoff_documents WHERE id = ?`, [signoffId]);
+        if (result.rows.length === 0) {
+            return res.status(404).json({ error: 'Sign-off document not found' });
+        }
+        const doc = result.rows[0];
+        if (!doc.sharepoint_url) {
+            return res.status(404).json({
+                error: 'Document not yet uploaded to SharePoint',
+                message: 'Please upload the document first',
+            });
+        }
+        return res.json({
+            sharepoint_url: doc.sharepoint_url,
+            uploaded_at: doc.sharepoint_uploaded_at,
+        });
+    }
+    catch (error) {
+        console.error('Error getting SharePoint URL:', error);
+        res.status(500).json({ error: 'Failed to get SharePoint URL' });
     }
 });
 // GET - Download sign-off evidence bundle (zip)
