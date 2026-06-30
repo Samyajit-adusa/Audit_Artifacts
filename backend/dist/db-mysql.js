@@ -70,6 +70,14 @@ function getPool() {
 async function initializeDatabase() {
     const connection = await getPool().getConnection();
     try {
+        const hasColumn = async (tableName, columnName) => {
+            const [columnRows] = await connection.query(`SELECT COUNT(*) as count
+         FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = ?
+           AND COLUMN_NAME = ?`, [tableName, columnName]);
+            return Number(columnRows[0]?.count || 0) > 0;
+        };
         // Read and execute schema file
         const fs = await Promise.resolve().then(() => __importStar(require('fs/promises')));
         const schemaPath = path_1.default.join(__dirname, '..', '..', 'database', 'schema-mysql.sql');
@@ -88,35 +96,29 @@ async function initializeDatabase() {
             }
         }
         // Backward-compatible migration for existing databases.
-        const [signatureColumnRows] = await connection.query(`SELECT COUNT(*) as count
-       FROM information_schema.COLUMNS
-       WHERE TABLE_SCHEMA = DATABASE()
-         AND TABLE_NAME = 'users'
-         AND COLUMN_NAME = 'email_signature'`);
-        const signatureColumnCount = Number(signatureColumnRows[0]?.count || 0);
-        if (signatureColumnCount === 0) {
+        if (!await hasColumn('users', 'email_signature')) {
             await connection.query('ALTER TABLE users ADD COLUMN email_signature TEXT NULL AFTER department');
             console.log('[DB] Added users.email_signature column');
         }
-        const [signoffCcColumnRows] = await connection.query(`SELECT COUNT(*) as count
-       FROM information_schema.COLUMNS
-       WHERE TABLE_SCHEMA = DATABASE()
-         AND TABLE_NAME = 'signoff_documents'
-         AND COLUMN_NAME = 'cc_emails'`);
-        const signoffCcColumnCount = Number(signoffCcColumnRows[0]?.count || 0);
-        if (signoffCcColumnCount === 0) {
+        if (!await hasColumn('signoff_documents', 'cc_emails')) {
             await connection.query('ALTER TABLE signoff_documents ADD COLUMN cc_emails TEXT NULL AFTER risk_level');
             console.log('[DB] Added signoff_documents.cc_emails column');
         }
-        const [threadMessageColumnRows] = await connection.query(`SELECT COUNT(*) as count
-       FROM information_schema.COLUMNS
-       WHERE TABLE_SCHEMA = DATABASE()
-         AND TABLE_NAME = 'signoff_documents'
-         AND COLUMN_NAME = 'thread_message_id'`);
-        const threadMessageColumnCount = Number(threadMessageColumnRows[0]?.count || 0);
-        if (threadMessageColumnCount === 0) {
+        if (!await hasColumn('signoff_documents', 'thread_message_id')) {
             await connection.query('ALTER TABLE signoff_documents ADD COLUMN thread_message_id VARCHAR(500) NULL AFTER cc_emails');
             console.log('[DB] Added signoff_documents.thread_message_id column');
+        }
+        if (!await hasColumn('signoff_documents', 'sharepoint_url')) {
+            await connection.query('ALTER TABLE signoff_documents ADD COLUMN sharepoint_url VARCHAR(2048) NULL AFTER document_path');
+            console.log('[DB] Added signoff_documents.sharepoint_url column');
+        }
+        if (!await hasColumn('signoff_documents', 'sharepoint_uploaded_at')) {
+            await connection.query('ALTER TABLE signoff_documents ADD COLUMN sharepoint_uploaded_at TIMESTAMP NULL AFTER sharepoint_url');
+            console.log('[DB] Added signoff_documents.sharepoint_uploaded_at column');
+        }
+        if (!await hasColumn('signoff_documents', 'sharepoint_upload_status')) {
+            await connection.query("ALTER TABLE signoff_documents ADD COLUMN sharepoint_upload_status VARCHAR(50) DEFAULT 'pending' AFTER sharepoint_uploaded_at");
+            console.log('[DB] Added signoff_documents.sharepoint_upload_status column');
         }
         // Seed a default user if none exists
         const [rows] = await connection.query('SELECT COUNT(*) as count FROM users');
