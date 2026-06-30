@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CheckCircle, Clock, XCircle, Eye, Trash2, ShieldAlert, Download, ChevronUp, ChevronDown, Share2 } from 'lucide-react'
+import { CheckCircle, Clock, XCircle, Eye, Trash2, ShieldAlert, Download, ChevronUp, ChevronDown } from 'lucide-react'
 import axios from 'axios'
-
-const SHAREPOINT_FOLDER_URL = 'https://aholddelhaize.sharepoint.com/:f:/r/sites/RBSQA/Shared%20Documents/RBS%20QA-CoE/03%20-%20Project%20Docs/BI_DM/BIDM_Offshore_Documents/BIDM%20QA%20Automation/GitHub%20Copilot%20Signoff?csf=1&web=1&e=QjPOD7'
 
 interface SignOffDoc {
   id: string
@@ -15,7 +13,6 @@ interface SignOffDoc {
   approved_count: number
   total_approvers: number
   created_at: string
-  sharepoint_url?: string
 }
 
 type SortColumn = 'project' | 'sprint' | 'creator' | 'date' | 'status' | null
@@ -28,7 +25,6 @@ export default function ApprovalTracker() {
   const [currentUserId, setCurrentUserId] = useState<string>('')
   const [isAdmin, setIsAdmin] = useState(false)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
-  const [sharepointUploadingId, setSharepointUploadingId] = useState<string | null>(null)
   const [sortColumn, setSortColumn] = useState<SortColumn>(null)
   const [sortOrder, setSortOrder] = useState<SortOrder>('asc')
   const navigate = useNavigate()
@@ -110,45 +106,6 @@ export default function ApprovalTracker() {
     } finally {
       setDownloadingId(null)
     }
-  }
-
-  async function handleViewSharePoint(doc: SignOffDoc) {
-    try {
-      setSharepointUploadingId(doc.id)
-
-      // First, try to get existing SharePoint URL
-      if (doc.sharepoint_url) {
-        window.open(SHAREPOINT_FOLDER_URL, '_blank')
-        return
-      }
-
-      // If no existing URL, upload to SharePoint first
-      const uploadResponse = await axios.post(
-        `/api/signoff/document/${doc.id}/upload-sharepoint?userId=${encodeURIComponent(currentUserId)}`
-      )
-
-      if (uploadResponse.data.success && uploadResponse.data.webUrl) {
-        // Update the document in state with the new URL
-        setDocuments(documents.map(d => 
-          d.id === doc.id 
-            ? { ...d, sharepoint_url: uploadResponse.data.webUrl }
-            : d
-        ))
-        // Open SharePoint folder (not the individual document URL)
-        window.open(SHAREPOINT_FOLDER_URL, '_blank')
-      } else {
-        alert(uploadResponse.data.error || 'Failed to upload to SharePoint')
-      }
-    } catch (error: any) {
-      console.error('Failed to upload/view SharePoint document:', error)
-      alert(error.response?.data?.error || 'Failed to access SharePoint document')
-    } finally {
-      setSharepointUploadingId(null)
-    }
-  }
-
-  function handleViewApproval(doc: SignOffDoc) {
-    navigate(`/approvals/${doc.id}`)
   }
 
   async function handleDelete(id: string) {
@@ -323,19 +280,10 @@ export default function ApprovalTracker() {
                   <td className="px-6 py-4">
                     <div className="flex items-center gap-2">
                       <button
-                        onClick={() => handleViewApproval(doc)}
+                        onClick={() => navigate(`/approvals/${doc.id}`)}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-700/10 text-cyan-700 hover:bg-cyan-700/20 text-sm font-semibold"
-                        title="View and take approval action"
                       >
                         <Eye className="w-4 h-4" /> View
-                      </button>
-                      <button
-                        onClick={() => handleViewSharePoint(doc)}
-                        disabled={sharepointUploadingId === doc.id}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-700/10 text-cyan-700 hover:bg-cyan-700/20 disabled:opacity-50 text-sm font-semibold"
-                        title={doc.sharepoint_url ? 'Open SharePoint folder' : 'Upload to SharePoint and open folder'}
-                      >
-                        <Share2 className="w-4 h-4" /> {sharepointUploadingId === doc.id ? 'Loading...' : 'SharePoint'}
                       </button>
                       <button
                         onClick={() => handleDownload(doc)}

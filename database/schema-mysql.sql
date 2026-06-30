@@ -67,9 +67,6 @@ CREATE TABLE IF NOT EXISTS signoff_documents (
     hidden_in_tracker BOOLEAN NOT NULL DEFAULT FALSE,
     -- Metadata
     document_path TEXT,
-    sharepoint_url VARCHAR(2048),
-    sharepoint_uploaded_at TIMESTAMP NULL,
-    sharepoint_upload_status VARCHAR(50) DEFAULT 'pending',
     generated_at TIMESTAMP NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -78,8 +75,7 @@ CREATE TABLE IF NOT EXISTS signoff_documents (
     INDEX idx_signoff_project (project_id),
     INDEX idx_signoff_status (status),
     INDEX idx_signoff_created_by (created_by),
-    INDEX idx_jira_story_key (jira_story_key),
-    INDEX idx_sharepoint_url (sharepoint_url)
+    INDEX idx_jira_story_key (jira_story_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Approvals table
