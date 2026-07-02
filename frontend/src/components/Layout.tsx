@@ -116,7 +116,7 @@ export default function Layout({ children }: LayoutProps) {
             <FileCheck className="w-6 h-6" />
           </div>
           <div>
-            <h1 className="text-base font-bold leading-tight">QA Sign-Off</h1>
+            <h1 className="text-base font-bold leading-tight">Audit Artifacts</h1>
             <p className="text-xs text-slate-500">Automation System</p>
           </div>
         </div>
@@ -168,7 +168,7 @@ export default function Layout({ children }: LayoutProps) {
                 <FileCheck className="w-7 h-7" />
               </div>
               <div>
-                <h1 className="text-lg font-bold text-slate-900">QA Sign-Off</h1>
+                <h1 className="text-lg font-bold text-slate-900">Audit Artifacts</h1>
                 <p className="text-xs text-slate-500">Automation System</p>
               </div>
             </div>
