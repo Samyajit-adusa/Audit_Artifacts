@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react'
 import axios from 'axios'
-import { ShieldCheck, UserPlus, Users, RefreshCw, UserCheck, LogOut } from 'lucide-react'
+import { ShieldCheck, UserPlus, Users, RefreshCw, UserCheck, LogOut, Share2 } from 'lucide-react'
 
 type Role = 'qa_engineer' | 'approver' | 'admin'
 
@@ -12,6 +12,11 @@ interface AppUser {
   department?: string | null
   is_active?: boolean
   created_at?: string
+}
+
+interface SharePointFolderUrls {
+  docxFolderUrl: string
+  pdfFolderUrl: string
 }
 
 const roleOptions: Array<{ value: Role; label: string }> = [
@@ -30,6 +35,7 @@ export default function UserManagement() {
   const [saving, setSaving] = useState<boolean>(false)
   const [error, setError] = useState<string>('')
   const [success, setSuccess] = useState<string>('')
+  const [sharePointFolderUrls, setSharePointFolderUrls] = useState<SharePointFolderUrls | null>(null)
 
   const [name, setName] = useState<string>('')
   const [email, setEmail] = useState<string>('')
@@ -74,6 +80,13 @@ export default function UserManagement() {
       }
 
       setAuthorized(true)
+      try {
+        const foldersRes = await axios.get(`/api/signoff/sharepoint/folders?userId=${encodeURIComponent(user.id)}`)
+        setSharePointFolderUrls(foldersRes.data as SharePointFolderUrls)
+      } catch (foldersErr) {
+        console.error('Failed to load SharePoint folder URLs:', foldersErr)
+        setSharePointFolderUrls(null)
+      }
       await fetchUsers(user.id)
     } catch (err) {
       console.error('Failed to initialize user management page:', err)
@@ -127,6 +140,24 @@ export default function UserManagement() {
     setSwitchedUser(null)
     setSuccess('Switched back to default account context.')
     window.location.reload()
+  }
+
+  function openSharePointFolder(): void {
+    const sharepointUrl = sharePointFolderUrls?.docxFolderUrl
+    if (!sharepointUrl) {
+      setError('SharePoint folder URL is not available. Please refresh and try again.')
+      return
+    }
+    window.open(sharepointUrl, '_blank')
+  }
+
+  function openPdfSharePointFolder(): void {
+    const pdfSharepointUrl = sharePointFolderUrls?.pdfFolderUrl
+    if (!pdfSharepointUrl) {
+      setError('PDF SharePoint folder URL is not available. Please refresh and try again.')
+      return
+    }
+    window.open(pdfSharepointUrl, '_blank')
   }
 
   async function handleCreateOrPromote(event: FormEvent): Promise<void> {
@@ -271,12 +302,28 @@ export default function UserManagement() {
             <h1 className="text-3xl font-bold text-slate-900">User Management</h1>
             <p className="text-slate-600 mt-1">Add approvers/admins and update existing user roles</p>
           </div>
-          <button
-            onClick={() => currentUser?.id && fetchUsers(currentUser.id)}
-            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-cyan-700 text-white hover:bg-cyan-800"
-          >
-            <RefreshCw className="w-4 h-4" /> Refresh
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => currentUser?.id && fetchUsers(currentUser.id)}
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-cyan-700 text-white hover:bg-cyan-800"
+            >
+              <RefreshCw className="w-4 h-4" /> Refresh
+            </button>
+            <button
+              onClick={openSharePointFolder}
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-purple-700 text-white hover:bg-purple-800"
+              title="View all uploaded sign-off documents in SharePoint"
+            >
+              <Share2 className="w-4 h-4" /> SharePoint Folder
+            </button>
+            <button
+              onClick={openPdfSharePointFolder}
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-indigo-700 text-white hover:bg-indigo-800"
+              title="View all uploaded sign-off PDFs in SharePoint"
+            >
+              <Share2 className="w-4 h-4" /> PDF SharePoint Folder
+            </button>
+          </div>
         </div>
 
         {error && (
