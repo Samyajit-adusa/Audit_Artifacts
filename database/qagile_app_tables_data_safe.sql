@@ -2,15 +2,7 @@
 -- This script does NOT create/drop the database and does NOT modify unrelated tables.
 USE `qagile`;
 
--- Refresh only app tables to current snapshot data
-SET FOREIGN_KEY_CHECKS=0;
-DELETE FROM `approvals`;
-DELETE FROM `submissions`;
-DELETE FROM `signoff_documents`;
-DELETE FROM `audit_events`;
-DELETE FROM `projects`;
-DELETE FROM `users`;
-SET FOREIGN_KEY_CHECKS=1;
+-- App tables will be created (if missing) and then loaded with snapshot data below.
 -- MySQL dump 10.13  Distrib 9.7.0, for Win64 (x86_64)
 --
 -- Host: localhost    Database: qa_signoff
