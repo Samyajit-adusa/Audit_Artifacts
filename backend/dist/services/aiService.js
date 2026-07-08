@@ -15,20 +15,70 @@ const dotenv_1 = __importDefault(require("dotenv"));
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const pizzip_1 = __importDefault(require("pizzip"));
+const https_1 = __importDefault(require("https"));
+const dns_1 = __importDefault(require("dns"));
 const logger_1 = require("./logger");
 dotenv_1.default.config({ path: path_1.default.resolve(__dirname, '..', '..', '..', '.env') });
 // Uses GitHub Models API with a GitHub PAT token
 // Supports models: gpt-4o, gpt-4o-mini, etc.
 let _openai = null;
+function asBool(value, defaultValue) {
+    if (value == null) {
+        return defaultValue;
+    }
+    return ['1', 'true', 'yes', 'on'].includes(String(value).trim().toLowerCase());
+}
+function getAiHttpAgent() {
+    const proxyUrl = String(process.env.AI_HTTPS_PROXY || process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '').trim();
+    if (proxyUrl) {
+        try {
+            // Loaded lazily so runtime works even when proxy agent package is not installed.
+            const { HttpsProxyAgent } = require('https-proxy-agent');
+            logger_1.logger.info('[AI] Using HTTPS proxy for GitHub Models API', { proxyConfigured: true });
+            return new HttpsProxyAgent(proxyUrl);
+        }
+        catch (error) {
+            logger_1.logger.warn('[AI] HTTPS proxy is configured but https-proxy-agent is unavailable. Falling back to direct transport.', {
+                message: error.message,
+            });
+        }
+    }
+    const forceIpv4 = asBool(process.env.AI_FORCE_IPV4, true);
+    const keepAlive = asBool(process.env.AI_HTTP_KEEP_ALIVE, true);
+    const socketTimeoutMs = Math.max(5000, Number(process.env.AI_HTTP_SOCKET_TIMEOUT_MS || 45000));
+    const options = {
+        keepAlive,
+        timeout: socketTimeoutMs,
+    };
+    if (forceIpv4) {
+        options.lookup = (hostname, lookupOptions, callback) => {
+            dns_1.default.lookup(hostname, { ...lookupOptions, family: 4 }, callback);
+        };
+    }
+    return new https_1.default.Agent(options);
+}
 function getOpenAI() {
     if (!_openai) {
         const apiKey = process.env.GITHUB_COPILOT_PAT;
         if (!apiKey) {
             throw new Error('GITHUB_COPILOT_PAT environment variable is not set');
         }
+        const timeoutMs = Math.max(5000, Number(process.env.AI_HTTP_TIMEOUT_MS || 45000));
+        const maxRetries = Math.max(0, Number(process.env.AI_HTTP_MAX_RETRIES || 5));
+        const baseURL = String(process.env.AI_BASE_URL || 'https://models.inference.ai.azure.com').trim();
+        logger_1.logger.info('[AI] Initializing GitHub Models client', {
+            baseURL,
+            timeoutMs,
+            maxRetries,
+            forceIpv4: asBool(process.env.AI_FORCE_IPV4, true),
+            keepAlive: asBool(process.env.AI_HTTP_KEEP_ALIVE, true),
+        });
         _openai = new openai_1.default({
             apiKey,
-            baseURL: 'https://models.inference.ai.azure.com',
+            baseURL,
+            timeout: timeoutMs,
+            maxRetries,
+            httpAgent: getAiHttpAgent(),
         });
     }
     return _openai;
