@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { LayoutDashboard, FileCheck, ClipboardCheck, Send, ChartNoAxesCombined, ShieldCheck, UserCheck, LogOut, Signature } from 'lucide-react'
+import { LayoutDashboard, FileCheck, ClipboardCheck, Send, ChartNoAxesCombined, ShieldCheck, UserCheck, LogOut, Signature, FolderKanban } from 'lucide-react'
 import axios from 'axios'
 
 interface LayoutProps {
@@ -105,6 +105,7 @@ export default function Layout({ children }: LayoutProps) {
     { path: '/executive', label: 'Executive Dashboard', icon: ChartNoAxesCombined },
     { path: '/tracker', label: 'Approval Tracker', icon: ClipboardCheck },
     { path: '/submissions', label: 'My Submissions', icon: Send },
+    { path: '/sit-proof', label: 'SIT Proof', icon: FolderKanban },
     { path: '/users', label: 'User Management', icon: ShieldCheck },
   ]
 
@@ -247,7 +248,7 @@ export default function Layout({ children }: LayoutProps) {
 
       {/* Mobile bottom nav */}
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-50 border-t border-slate-200 bg-white/95 backdrop-blur-md">
-        <div className="grid grid-cols-5">
+        <div className="grid grid-cols-6">
           {navItems.map((item) => {
             const Icon = item.icon
             const isActive = location.pathname === item.path

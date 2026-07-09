@@ -6,6 +6,7 @@ import { projectsRouter } from './routes/projects';
 import { signoffRouter } from './routes/signoff';
 import { approvalsRouter } from './routes/approvals';
 import { usersRouter } from './routes/users';
+import { sitProofRouter } from './routes/sitProof';
 import { runReminderJob } from './jobs/reminderJob';
 import { initializeDatabase, db, query } from './db-mysql';
 import path from 'path';
@@ -110,6 +111,7 @@ app.use('/api/projects', projectsRouter);
 app.use('/api/signoff', signoffRouter);
 app.use('/api/approvals', approvalsRouter);
 app.use('/api/users', usersRouter);
+app.use('/api/sit-proof', sitProofRouter);
 
 // Scheduled reminder job - runs every hour
 cron.schedule('0 * * * *', async () => {

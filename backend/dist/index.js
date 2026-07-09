@@ -44,6 +44,7 @@ const projects_1 = require("./routes/projects");
 const signoff_1 = require("./routes/signoff");
 const approvals_1 = require("./routes/approvals");
 const users_1 = require("./routes/users");
+const sitProof_1 = require("./routes/sitProof");
 const reminderJob_1 = require("./jobs/reminderJob");
 const db_mysql_1 = require("./db-mysql");
 const path_1 = __importDefault(require("path"));
@@ -133,6 +134,7 @@ app.use('/api/projects', projects_1.projectsRouter);
 app.use('/api/signoff', signoff_1.signoffRouter);
 app.use('/api/approvals', approvals_1.approvalsRouter);
 app.use('/api/users', users_1.usersRouter);
+app.use('/api/sit-proof', sitProof_1.sitProofRouter);
 // Scheduled reminder job - runs every hour
 node_cron_1.default.schedule('0 * * * *', async () => {
     logger_1.logger.info('[Reminder Job] Running approval reminder check...');

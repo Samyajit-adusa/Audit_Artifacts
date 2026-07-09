@@ -7,6 +7,7 @@ import SubmissionsPage from './pages/SubmissionsPage'
 import ExecutiveDashboard from './pages/ExecutiveDashboard'
 import UserManagement from './pages/UserManagement'
 import UserProfile from './pages/UserProfile'
+import SitProofGenerator from './pages/SitProofGenerator'
 import Layout from './components/Layout'
 
 function App() {
@@ -19,6 +20,7 @@ function App() {
           <Route path="/signoff/new/:projectId" element={<SignOffWizard />} />
           <Route path="/tracker" element={<ApprovalTracker />} />
           <Route path="/submissions" element={<SubmissionsPage />} />
+          <Route path="/sit-proof" element={<SitProofGenerator />} />
           <Route path="/profile" element={<UserProfile />} />
           <Route path="/users" element={<UserManagement />} />
           <Route path="/approvals/:signoffId" element={<ApprovalPage />} />
