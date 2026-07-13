@@ -19,15 +19,43 @@ function asBool(value: string | undefined, defaultValue: boolean): boolean {
   return ['1', 'true', 'yes', 'on'].includes(String(value).trim().toLowerCase());
 }
 
+function normalizeProxyUrl(value: string): string {
+  const raw = String(value || '').trim();
+  if (!raw) {
+    return '';
+  }
+
+  // Support host:port values such as "zproxy-sal.delhaize.com:443".
+  if (!/^https?:\/\//i.test(raw)) {
+    return `http://${raw}`;
+  }
+
+  return raw;
+}
+
+function resolveAiProxyUrl(): string {
+  return normalizeProxyUrl(
+    process.env.AI_HTTPS_PROXY ||
+    process.env.HTTPS_PROXY ||
+    process.env.HTTP_PROXY ||
+    process.env.https_proxy ||
+    process.env.http_proxy ||
+    ''
+  );
+}
+
 function getAiHttpAgent(): https.Agent {
-  const proxyUrl = String(process.env.AI_HTTPS_PROXY || process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '').trim();
+  const proxyUrl = resolveAiProxyUrl();
   if (proxyUrl) {
     try {
       // Loaded lazily so runtime works even when proxy agent package is not installed.
       const { HttpsProxyAgent } = require('https-proxy-agent') as {
         HttpsProxyAgent: new (url: string) => https.Agent;
       };
-      logger.info('[AI] Using HTTPS proxy for GitHub Models API', { proxyConfigured: true });
+      logger.info('[AI] Using HTTPS proxy for GitHub Models API', {
+        proxyConfigured: true,
+        proxyUrl,
+      });
       return new HttpsProxyAgent(proxyUrl);
     } catch (error) {
       logger.warn('[AI] HTTPS proxy is configured but https-proxy-agent is unavailable. Falling back to direct transport.', {

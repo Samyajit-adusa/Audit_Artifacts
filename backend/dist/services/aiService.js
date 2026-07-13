@@ -28,13 +28,35 @@ function asBool(value, defaultValue) {
     }
     return ['1', 'true', 'yes', 'on'].includes(String(value).trim().toLowerCase());
 }
+function normalizeProxyUrl(value) {
+    const raw = String(value || '').trim();
+    if (!raw) {
+        return '';
+    }
+    // Support host:port values such as "zproxy-sal.delhaize.com:443".
+    if (!/^https?:\/\//i.test(raw)) {
+        return `http://${raw}`;
+    }
+    return raw;
+}
+function resolveAiProxyUrl() {
+    return normalizeProxyUrl(process.env.AI_HTTPS_PROXY ||
+        process.env.HTTPS_PROXY ||
+        process.env.HTTP_PROXY ||
+        process.env.https_proxy ||
+        process.env.http_proxy ||
+        '');
+}
 function getAiHttpAgent() {
-    const proxyUrl = String(process.env.AI_HTTPS_PROXY || process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '').trim();
+    const proxyUrl = resolveAiProxyUrl();
     if (proxyUrl) {
         try {
             // Loaded lazily so runtime works even when proxy agent package is not installed.
             const { HttpsProxyAgent } = require('https-proxy-agent');
-            logger_1.logger.info('[AI] Using HTTPS proxy for GitHub Models API', { proxyConfigured: true });
+            logger_1.logger.info('[AI] Using HTTPS proxy for GitHub Models API', {
+                proxyConfigured: true,
+                proxyUrl,
+            });
             return new HttpsProxyAgent(proxyUrl);
         }
         catch (error) {
