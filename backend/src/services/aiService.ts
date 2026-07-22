@@ -262,7 +262,7 @@ async function requestQuestionGenerationFromAi(
   prompt: string,
   systemPrompt: string = QUESTION_GENERATION_SYSTEM_PROMPT
 ): Promise<{ content: string | null; modelUsed: string }> {
-  const rawFallbackModels = String(process.env.AI_FALLBACK_MODELS || 'gpt-4o-mini')
+  const rawFallbackModels = String(process.env.AI_FALLBACK_MODELS || '')
     .split(',')
     .map((entry) => entry.trim())
     .filter(Boolean)
@@ -436,7 +436,7 @@ function buildFallbackResubmissionUpdates(input: ResubmissionChecklistInput): st
 export async function generateResubmissionUpdateChecklist(
   input: ResubmissionChecklistInput
 ): Promise<ResubmissionChecklistResult> {
-  const modelName = process.env.COPILOT_MODEL || 'gpt-4o';
+  const modelName = process.env.AZURE_DEPLOYMENT_NAME || 'gpt-4o';
   const rejectionReason = String(input.rejectionReason || '').trim();
   const resubmissionNotes = String(input.resubmissionNotes || '').trim();
 
@@ -685,7 +685,7 @@ export async function generateQuestions(jiraData: JiraFetchedData): Promise<Ques
     mandatoryFieldsIncluded: missingFields.filter(f => MANDATORY_QUESTION_FIELDS.has(f.name)).map(f => f.name),
   });
   
-  const modelName = process.env.COPILOT_MODEL || 'gpt-4o';
+  const modelName = process.env.AZURE_DEPLOYMENT_NAME || 'gpt-4o';
 
   // Use AI to generate context-aware questions
   const prompt = buildQuestionPrompt(missingFields, jiraData);
@@ -1353,7 +1353,7 @@ export async function generateStructuredSignoffPayload(
 
   try {
     const response = await getOpenAI().chat.completions.create({
-      model: process.env.COPILOT_MODEL || 'gpt-4o',
+      model: process.env.AZURE_DEPLOYMENT_NAME || 'gpt-4o',
       messages: [
         {
           role: 'system',
@@ -1527,7 +1527,7 @@ export async function refineNarrativesForTemplate(
   options: TemplateNarrativeRefinementOptions = {}
 ): Promise<TemplateNarrativeOutput> {
   const constrainedInput = applyNarrativeConstraints(input, options);
-  const apiKeyConfigured = !!process.env.GITHUB_COPILOT_PAT;
+  const apiKeyConfigured = !!process.env.AZURE_OPENAI_API_KEY;
 
   if (!apiKeyConfigured) {
     return {
@@ -1538,7 +1538,7 @@ export async function refineNarrativesForTemplate(
 
   try {
     const response = await getOpenAI().chat.completions.create({
-      model: process.env.COPILOT_MODEL || 'gpt-4o',
+      model: process.env.AZURE_DEPLOYMENT_NAME || 'gpt-4o',
       messages: [
         {
           role: 'system',
