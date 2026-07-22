@@ -11,6 +11,11 @@ import { runReminderJob } from './jobs/reminderJob';
 import { initializeDatabase, db, query } from './db-mysql';
 import path from 'path';
 import { logger } from './services/logger';
+import {
+  loadTemplateFromSharePoint,
+  preloadTemplateCache,
+  validateTemplateStructure,
+} from './services/sharePointTemplateService';
 
 dotenv.config({ path: path.resolve(__dirname, '..', '..', '.env') });
 
@@ -32,6 +37,39 @@ initializeDatabase()
 
 const app = express();
 const PORT = process.env.PORT || 3001;
+
+async function initializeTemplateSystem(): Promise<void> {
+  const shouldPreload = String(process.env.TEMPLATE_PRELOAD_ON_STARTUP || 'true').toLowerCase() !== 'false';
+
+  if (!shouldPreload) {
+    logger.info('[Template] Startup preload disabled by TEMPLATE_PRELOAD_ON_STARTUP');
+    return;
+  }
+
+  try {
+    logger.info('[Template] Initializing template system');
+    await preloadTemplateCache();
+
+    const { path: templatePath, source } = await loadTemplateFromSharePoint({
+      fallbackToLocal: true,
+    });
+    const validation = await validateTemplateStructure(templatePath);
+
+    if (!validation.valid) {
+      throw new Error(`Template validation failed: ${String(validation.missingFields || []).trim()}`);
+    }
+
+    logger.info('[Template] Template system initialized', {
+      source,
+      templatePath,
+      placeholderCount: validation.placeholders.size,
+    });
+  } catch (error) {
+    logger.error('[Template] Template initialization failed (continuing with runtime fallback)', {
+      message: (error as Error).message,
+    });
+  }
+}
 
 // Middleware
 app.use(cors());
@@ -66,6 +104,32 @@ app.use((req, res, next) => {
 // Health check
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+app.get('/health/template-status', async (_req, res) => {
+  try {
+    const { path: templatePath, source } = await loadTemplateFromSharePoint({
+      fallbackToLocal: true,
+    });
+
+    const validation = await validateTemplateStructure(templatePath);
+    return res.json({
+      status: validation.valid ? 'healthy' : 'warning',
+      templateSource: source,
+      templatePath,
+      structureValid: validation.valid,
+      placeholderCount: validation.placeholders.size,
+      commonPlaceholders: Array.from(validation.placeholders).slice(0, 15),
+      missingFields: validation.missingFields || [],
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    return res.status(500).json({
+      status: 'error',
+      message: (error as Error).message,
+      timestamp: new Date().toISOString(),
+    });
+  }
 });
 
 // Current user endpoint (supports switched user via x-user-id or userId query)
@@ -121,6 +185,12 @@ cron.schedule('0 * * * *', async () => {
 
 // Start server
 app.listen(PORT, () => {
+  initializeTemplateSystem().catch((error) => {
+    logger.error('[Template] Startup initialization exception', {
+      message: (error as Error).message,
+    });
+  });
+
   logger.info(`Server running on port ${PORT}`, {
     logLevel: logger.level,
     verboseErrors: logger.verboseErrors,

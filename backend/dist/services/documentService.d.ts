@@ -61,4 +61,5 @@ interface SignOffData {
 }
 export declare function generateSignOffDocument(data: SignOffData): Promise<string>;
 export declare function getOutputDir(): string;
+export declare function invalidateTemplateCache(): void;
 export {};

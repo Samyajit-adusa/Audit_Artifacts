@@ -49,6 +49,7 @@ const reminderJob_1 = require("./jobs/reminderJob");
 const db_mysql_1 = require("./db-mysql");
 const path_1 = __importDefault(require("path"));
 const logger_1 = require("./services/logger");
+const sharePointTemplateService_1 = require("./services/sharePointTemplateService");
 dotenv_1.default.config({ path: path_1.default.resolve(__dirname, '..', '..', '.env') });
 // Initialize MySQL database and schema
 (0, db_mysql_1.initializeDatabase)()
@@ -68,6 +69,34 @@ dotenv_1.default.config({ path: path_1.default.resolve(__dirname, '..', '..', '.
 });
 const app = (0, express_1.default)();
 const PORT = process.env.PORT || 3001;
+async function initializeTemplateSystem() {
+    const shouldPreload = String(process.env.TEMPLATE_PRELOAD_ON_STARTUP || 'true').toLowerCase() !== 'false';
+    if (!shouldPreload) {
+        logger_1.logger.info('[Template] Startup preload disabled by TEMPLATE_PRELOAD_ON_STARTUP');
+        return;
+    }
+    try {
+        logger_1.logger.info('[Template] Initializing template system');
+        await (0, sharePointTemplateService_1.preloadTemplateCache)();
+        const { path: templatePath, source } = await (0, sharePointTemplateService_1.loadTemplateFromSharePoint)({
+            fallbackToLocal: true,
+        });
+        const validation = await (0, sharePointTemplateService_1.validateTemplateStructure)(templatePath);
+        if (!validation.valid) {
+            throw new Error(`Template validation failed: ${String(validation.missingFields || []).trim()}`);
+        }
+        logger_1.logger.info('[Template] Template system initialized', {
+            source,
+            templatePath,
+            placeholderCount: validation.placeholders.size,
+        });
+    }
+    catch (error) {
+        logger_1.logger.error('[Template] Template initialization failed (continuing with runtime fallback)', {
+            message: error.message,
+        });
+    }
+}
 // Middleware
 app.use((0, cors_1.default)());
 app.use(express_1.default.json());
@@ -96,6 +125,31 @@ app.use((req, res, next) => {
 // Health check
 app.get('/health', (_req, res) => {
     res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+app.get('/health/template-status', async (_req, res) => {
+    try {
+        const { path: templatePath, source } = await (0, sharePointTemplateService_1.loadTemplateFromSharePoint)({
+            fallbackToLocal: true,
+        });
+        const validation = await (0, sharePointTemplateService_1.validateTemplateStructure)(templatePath);
+        return res.json({
+            status: validation.valid ? 'healthy' : 'warning',
+            templateSource: source,
+            templatePath,
+            structureValid: validation.valid,
+            placeholderCount: validation.placeholders.size,
+            commonPlaceholders: Array.from(validation.placeholders).slice(0, 15),
+            missingFields: validation.missingFields || [],
+            timestamp: new Date().toISOString(),
+        });
+    }
+    catch (error) {
+        return res.status(500).json({
+            status: 'error',
+            message: error.message,
+            timestamp: new Date().toISOString(),
+        });
+    }
 });
 // Current user endpoint (supports switched user via x-user-id or userId query)
 app.get('/api/users/me', async (req, res) => {
@@ -142,6 +196,11 @@ node_cron_1.default.schedule('0 * * * *', async () => {
 });
 // Start server
 app.listen(PORT, () => {
+    initializeTemplateSystem().catch((error) => {
+        logger_1.logger.error('[Template] Startup initialization exception', {
+            message: error.message,
+        });
+    });
     logger_1.logger.info(`Server running on port ${PORT}`, {
         logLevel: logger_1.logger.level,
         verboseErrors: logger_1.logger.verboseErrors,

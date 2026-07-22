@@ -3,6 +3,8 @@ import path from 'path';
 import PizZip from 'pizzip';
 import Docxtemplater from 'docxtemplater';
 import { v4 as uuidv4 } from 'uuid';
+import { logger } from './logger';
+import { loadTemplateFromSharePoint } from './sharePointTemplateService';
 
 interface SignOffData {
   projectTitle: string;
@@ -44,8 +46,26 @@ interface SignOffData {
   riskSummary?: string;
 }
 
-const TEMPLATE_PATH = path.resolve(process.cwd(), '..', 'Sign-off.docx');
 const OUTPUT_DIR = path.resolve(process.cwd(), '..', 'generated-signoffs');
+let cachedTemplatePath: string | null = null;
+
+async function getTemplatePath(): Promise<string> {
+  if (cachedTemplatePath) {
+    return cachedTemplatePath;
+  }
+
+  const { path: templatePath, source } = await loadTemplateFromSharePoint({
+    fallbackToLocal: true,
+  });
+
+  logger.info('[Document] Using template for sign-off generation', {
+    source,
+    templatePath,
+  });
+
+  cachedTemplatePath = templatePath;
+  return templatePath;
+}
 
 function formatApplications(apps: string[] = []): string {
   const cleaned = apps.map((value) => value.trim()).filter(Boolean);
@@ -206,6 +226,135 @@ function sanitizeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function extractTemplatePlaceholders(zip: PizZip): Set<string> {
+  const placeholders = new Set<string>();
+  const files = (zip as unknown as { files?: Record<string, { asText: () => string; dir?: boolean }> }).files || {};
+
+  for (const [filePath, fileRef] of Object.entries(files)) {
+    if (fileRef?.dir) {
+      continue;
+    }
+    if (!filePath.startsWith('word/') || !filePath.endsWith('.xml')) {
+      continue;
+    }
+
+    let content = '';
+    try {
+      content = fileRef.asText();
+    } catch {
+      continue;
+    }
+
+    for (const match of content.matchAll(/\{([^{}]+)\}/g)) {
+      const key = String(match[1] || '').trim();
+      if (key) {
+        placeholders.add(key);
+      }
+    }
+  }
+
+  return placeholders;
+}
+
+function normalizePlaceholderKey(key: string): string {
+  return String(key || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+function buildAutoValueIndex(source: Record<string, unknown>): Map<string, unknown> {
+  const index = new Map<string, unknown>();
+
+  for (const [key, value] of Object.entries(source)) {
+    index.set(key, value);
+    index.set(normalizePlaceholderKey(key), value);
+  }
+
+  return index;
+}
+
+function buildDynamicRenderData(
+  placeholders: Set<string>,
+  baseTemplateData: Record<string, unknown>,
+  sourceData: SignOffData
+): Record<string, unknown> {
+  const result: Record<string, unknown> = { ...baseTemplateData };
+  const baseIndex = buildAutoValueIndex(baseTemplateData);
+  const sourceIndex = buildAutoValueIndex(sourceData as unknown as Record<string, unknown>);
+
+  // Aliases for common naming variants between templates and code keys.
+  const aliasMap: Record<string, string[]> = {
+    signoffresponse: ['signoff_response'],
+    signoffstatus: ['signoff_response'],
+    projectname: ['project_title', 'projectTitle'],
+    projectid: ['project_prj_id', 'projectPrjId'],
+    releasename: ['release_name', 'projectReleaseName'],
+    sprint: ['sprint_name', 'sprintName'],
+    testevidence: ['test_evidences'],
+    prepareddate: ['prepared_date', 'preparedDate'],
+    preparedby: ['prepared_by', 'preparedBy'],
+  };
+
+  const unresolved: string[] = [];
+
+  for (const placeholder of placeholders) {
+    if (Object.prototype.hasOwnProperty.call(result, placeholder)) {
+      continue;
+    }
+
+    const normalized = normalizePlaceholderKey(placeholder);
+    let resolved: unknown = undefined;
+
+    if (baseIndex.has(placeholder)) {
+      resolved = baseIndex.get(placeholder);
+    } else if (baseIndex.has(normalized)) {
+      resolved = baseIndex.get(normalized);
+    } else if (sourceIndex.has(placeholder)) {
+      resolved = sourceIndex.get(placeholder);
+    } else if (sourceIndex.has(normalized)) {
+      resolved = sourceIndex.get(normalized);
+    } else {
+      const aliasCandidates = aliasMap[normalized] || [];
+      for (const aliasKey of aliasCandidates) {
+        if (baseIndex.has(aliasKey)) {
+          resolved = baseIndex.get(aliasKey);
+          break;
+        }
+        const aliasNormalized = normalizePlaceholderKey(aliasKey);
+        if (baseIndex.has(aliasNormalized)) {
+          resolved = baseIndex.get(aliasNormalized);
+          break;
+        }
+        if (sourceIndex.has(aliasKey)) {
+          resolved = sourceIndex.get(aliasKey);
+          break;
+        }
+        if (sourceIndex.has(aliasNormalized)) {
+          resolved = sourceIndex.get(aliasNormalized);
+          break;
+        }
+      }
+    }
+
+    if (resolved === undefined) {
+      unresolved.push(placeholder);
+      result[placeholder] = '';
+    } else {
+      result[placeholder] = resolved;
+    }
+  }
+
+  if (unresolved.length > 0) {
+    logger.warn('[Document] Some template placeholders could not be auto-mapped. Rendering them as blank.', {
+      count: unresolved.length,
+      placeholders: unresolved.slice(0, 20),
+    });
+  }
+
+  return result;
+}
+
 function setLegacyCheckboxStates(docZip: PizZip, data: SignOffData): void {
   let docXml = docZip.file('word/document.xml')?.asText() || '';
   const response = (data.signoffResponse || '').toLowerCase();
@@ -361,8 +510,9 @@ export async function generateSignOffDocument(data: SignOffData): Promise<string
     ? path.basename(data.testEvidenceFile)
     : '';
 
-  // Read template
-  const templateContent = fs.readFileSync(TEMPLATE_PATH);
+  // Read template (SharePoint -> cache -> local fallback)
+  const templatePath = await getTemplatePath();
+  const templateContent = fs.readFileSync(templatePath);
   const zip = new PizZip(templateContent);
 
   const doc = new Docxtemplater(zip, {
@@ -437,7 +587,10 @@ export async function generateSignOffDocument(data: SignOffData): Promise<string
     date: data.date || new Date().toLocaleDateString(),
   };
 
-  doc.render(templateData);
+  const templatePlaceholders = extractTemplatePlaceholders(zip);
+  const dynamicTemplateData = buildDynamicRenderData(templatePlaceholders, templateData, data);
+
+  doc.render(dynamicTemplateData);
 
   // Get the zip object after rendering
   const docZip = doc.getZip();
@@ -509,4 +662,9 @@ export async function generateSignOffDocument(data: SignOffData): Promise<string
 
 export function getOutputDir(): string {
   return OUTPUT_DIR;
+}
+
+export function invalidateTemplateCache(): void {
+  cachedTemplatePath = null;
+  logger.info('[Document] Template cache invalidated');
 }

@@ -5,13 +5,30 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.generateSignOffDocument = generateSignOffDocument;
 exports.getOutputDir = getOutputDir;
+exports.invalidateTemplateCache = invalidateTemplateCache;
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const pizzip_1 = __importDefault(require("pizzip"));
 const docxtemplater_1 = __importDefault(require("docxtemplater"));
 const uuid_1 = require("uuid");
-const TEMPLATE_PATH = path_1.default.resolve(process.cwd(), '..', 'Sign-off.docx');
+const logger_1 = require("./logger");
+const sharePointTemplateService_1 = require("./sharePointTemplateService");
 const OUTPUT_DIR = path_1.default.resolve(process.cwd(), '..', 'generated-signoffs');
+let cachedTemplatePath = null;
+async function getTemplatePath() {
+    if (cachedTemplatePath) {
+        return cachedTemplatePath;
+    }
+    const { path: templatePath, source } = await (0, sharePointTemplateService_1.loadTemplateFromSharePoint)({
+        fallbackToLocal: true,
+    });
+    logger_1.logger.info('[Document] Using template for sign-off generation', {
+        source,
+        templatePath,
+    });
+    cachedTemplatePath = templatePath;
+    return templatePath;
+}
 function formatApplications(apps = []) {
     const cleaned = apps.map((value) => value.trim()).filter(Boolean);
     if (cleaned.length === 0) {
@@ -141,6 +158,119 @@ function sanitizeXml(value) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&apos;');
+}
+function extractTemplatePlaceholders(zip) {
+    const placeholders = new Set();
+    const files = zip.files || {};
+    for (const [filePath, fileRef] of Object.entries(files)) {
+        if (fileRef?.dir) {
+            continue;
+        }
+        if (!filePath.startsWith('word/') || !filePath.endsWith('.xml')) {
+            continue;
+        }
+        let content = '';
+        try {
+            content = fileRef.asText();
+        }
+        catch {
+            continue;
+        }
+        for (const match of content.matchAll(/\{([^{}]+)\}/g)) {
+            const key = String(match[1] || '').trim();
+            if (key) {
+                placeholders.add(key);
+            }
+        }
+    }
+    return placeholders;
+}
+function normalizePlaceholderKey(key) {
+    return String(key || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '');
+}
+function buildAutoValueIndex(source) {
+    const index = new Map();
+    for (const [key, value] of Object.entries(source)) {
+        index.set(key, value);
+        index.set(normalizePlaceholderKey(key), value);
+    }
+    return index;
+}
+function buildDynamicRenderData(placeholders, baseTemplateData, sourceData) {
+    const result = { ...baseTemplateData };
+    const baseIndex = buildAutoValueIndex(baseTemplateData);
+    const sourceIndex = buildAutoValueIndex(sourceData);
+    // Aliases for common naming variants between templates and code keys.
+    const aliasMap = {
+        signoffresponse: ['signoff_response'],
+        signoffstatus: ['signoff_response'],
+        projectname: ['project_title', 'projectTitle'],
+        projectid: ['project_prj_id', 'projectPrjId'],
+        releasename: ['release_name', 'projectReleaseName'],
+        sprint: ['sprint_name', 'sprintName'],
+        testevidence: ['test_evidences'],
+        prepareddate: ['prepared_date', 'preparedDate'],
+        preparedby: ['prepared_by', 'preparedBy'],
+    };
+    const unresolved = [];
+    for (const placeholder of placeholders) {
+        if (Object.prototype.hasOwnProperty.call(result, placeholder)) {
+            continue;
+        }
+        const normalized = normalizePlaceholderKey(placeholder);
+        let resolved = undefined;
+        if (baseIndex.has(placeholder)) {
+            resolved = baseIndex.get(placeholder);
+        }
+        else if (baseIndex.has(normalized)) {
+            resolved = baseIndex.get(normalized);
+        }
+        else if (sourceIndex.has(placeholder)) {
+            resolved = sourceIndex.get(placeholder);
+        }
+        else if (sourceIndex.has(normalized)) {
+            resolved = sourceIndex.get(normalized);
+        }
+        else {
+            const aliasCandidates = aliasMap[normalized] || [];
+            for (const aliasKey of aliasCandidates) {
+                if (baseIndex.has(aliasKey)) {
+                    resolved = baseIndex.get(aliasKey);
+                    break;
+                }
+                const aliasNormalized = normalizePlaceholderKey(aliasKey);
+                if (baseIndex.has(aliasNormalized)) {
+                    resolved = baseIndex.get(aliasNormalized);
+                    break;
+                }
+                if (sourceIndex.has(aliasKey)) {
+                    resolved = sourceIndex.get(aliasKey);
+                    break;
+                }
+                if (sourceIndex.has(aliasNormalized)) {
+                    resolved = sourceIndex.get(aliasNormalized);
+                    break;
+                }
+            }
+        }
+        if (resolved === undefined) {
+            unresolved.push(placeholder);
+            result[placeholder] = '';
+        }
+        else {
+            result[placeholder] = resolved;
+        }
+    }
+    if (unresolved.length > 0) {
+        logger_1.logger.warn('[Document] Some template placeholders could not be auto-mapped. Rendering them as blank.', {
+            count: unresolved.length,
+            placeholders: unresolved.slice(0, 20),
+        });
+    }
+    return result;
 }
 function setLegacyCheckboxStates(docZip, data) {
     let docXml = docZip.file('word/document.xml')?.asText() || '';
@@ -273,8 +403,9 @@ async function generateSignOffDocument(data) {
     const evidenceDisplayName = data.testEvidenceFile
         ? path_1.default.basename(data.testEvidenceFile)
         : '';
-    // Read template
-    const templateContent = fs_1.default.readFileSync(TEMPLATE_PATH);
+    // Read template (SharePoint -> cache -> local fallback)
+    const templatePath = await getTemplatePath();
+    const templateContent = fs_1.default.readFileSync(templatePath);
     const zip = new pizzip_1.default(templateContent);
     const doc = new docxtemplater_1.default(zip, {
         paragraphLoop: true,
@@ -346,7 +477,9 @@ async function generateSignOffDocument(data) {
         author: data.author || '',
         date: data.date || new Date().toLocaleDateString(),
     };
-    doc.render(templateData);
+    const templatePlaceholders = extractTemplatePlaceholders(zip);
+    const dynamicTemplateData = buildDynamicRenderData(templatePlaceholders, templateData, data);
+    doc.render(dynamicTemplateData);
     // Get the zip object after rendering
     const docZip = doc.getZip();
     // Update legacy Word checkboxes that are hardcoded in the template.
@@ -401,4 +534,8 @@ async function generateSignOffDocument(data) {
 }
 function getOutputDir() {
     return OUTPUT_DIR;
+}
+function invalidateTemplateCache() {
+    cachedTemplatePath = null;
+    logger_1.logger.info('[Document] Template cache invalidated');
 }

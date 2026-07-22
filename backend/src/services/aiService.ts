@@ -1,4 +1,4 @@
-import OpenAI from 'openai';
+import OpenAI, { AzureOpenAI } from 'openai';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
@@ -8,9 +8,9 @@ import dns from 'dns';
 import { logger } from './logger';
 dotenv.config({ path: path.resolve(__dirname, '..', '..', '..', '.env') });
 
-// Uses GitHub Models API with a GitHub PAT token
-// Supports models: gpt-4o, gpt-4o-mini, etc.
-let _openai: OpenAI | null = null;
+// Uses Azure OpenAI via APIM gateway
+// Deployment name configured via AZURE_DEPLOYMENT_NAME env var
+let _openai: AzureOpenAI | null = null;
 
 function asBool(value: string | undefined, defaultValue: boolean): boolean {
   if (value == null) {
@@ -52,7 +52,7 @@ function getAiHttpAgent(): https.Agent {
       const { HttpsProxyAgent } = require('https-proxy-agent') as {
         HttpsProxyAgent: new (url: string) => https.Agent;
       };
-      logger.info('[AI] Using HTTPS proxy for GitHub Models API', {
+      logger.info('[AI] Using HTTPS proxy for Azure OpenAI API', {
         proxyConfigured: true,
         proxyUrl,
       });
@@ -82,28 +82,37 @@ function getAiHttpAgent(): https.Agent {
   return new https.Agent(options);
 }
 
-function getOpenAI(): OpenAI {
+function getOpenAI(): AzureOpenAI {
   if (!_openai) {
-    const apiKey = process.env.GITHUB_COPILOT_PAT;
+    const apiKey = process.env.AZURE_OPENAI_API_KEY;
     if (!apiKey) {
-      throw new Error('GITHUB_COPILOT_PAT environment variable is not set');
+      throw new Error('AZURE_OPENAI_API_KEY environment variable is not set');
     }
+    const endpoint = process.env.AZURE_OPENAI_ENDPOINT;
+    if (!endpoint) {
+      throw new Error('AZURE_OPENAI_ENDPOINT environment variable is not set');
+    }
+    const apiVersion = process.env.OPENAI_API_VERSION || '2024-06-01';
+    const deployment = process.env.AZURE_DEPLOYMENT_NAME || 'gpt-4o';
 
     const timeoutMs = Math.max(5000, Number(process.env.AI_HTTP_TIMEOUT_MS || 45000));
     const maxRetries = Math.max(0, Number(process.env.AI_HTTP_MAX_RETRIES || 5));
-    const baseURL = String(process.env.AI_BASE_URL || 'https://models.inference.ai.azure.com').trim();
 
-    logger.info('[AI] Initializing GitHub Models client', {
-      baseURL,
+    logger.info('[AI] Initializing Azure OpenAI client (APIM gateway)', {
+      endpoint,
+      deployment,
+      apiVersion,
       timeoutMs,
       maxRetries,
       forceIpv4: asBool(process.env.AI_FORCE_IPV4, true),
       keepAlive: asBool(process.env.AI_HTTP_KEEP_ALIVE, true),
     });
 
-    _openai = new OpenAI({
+    _openai = new AzureOpenAI({
       apiKey,
-      baseURL,
+      endpoint,
+      apiVersion,
+      deployment,
       timeout: timeoutMs,
       maxRetries,
       httpAgent: getAiHttpAgent(),
@@ -636,7 +645,7 @@ function resolveActiveTemplateFields(): TemplateField[] {
 
 export async function generateQuestions(jiraData: JiraFetchedData): Promise<QuestionGenerationResult> {
   logger.info('[AI] generateQuestions called', {
-    hasCopilotPat: !!process.env.GITHUB_COPILOT_PAT,
+    hasAzureOpenAIKey: !!process.env.AZURE_OPENAI_API_KEY,
     jiraSummaryPresent: !!jiraData.summary,
     sprintPresent: !!jiraData.sprintName,
   });
