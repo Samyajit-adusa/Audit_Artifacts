@@ -142,13 +142,24 @@ export default function UserManagement() {
     window.location.reload()
   }
 
-  function openSharePointFolder(): void {
+// S6: only open URLs that are HTTPS SharePoint links
+function safeOpenUrl(url: string | undefined): void {
+  if (!url) return
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.sharepoint.com')) {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
+  } catch {
+    // invalid URL — do nothing
+  }
+}
     const sharepointUrl = sharePointFolderUrls?.docxFolderUrl
     if (!sharepointUrl) {
       setError('SharePoint folder URL is not available. Please refresh and try again.')
       return
     }
-    window.open(sharepointUrl, '_blank')
+    safeOpenUrl(sharepointUrl)
   }
 
   function openPdfSharePointFolder(): void {
@@ -157,7 +168,7 @@ export default function UserManagement() {
       setError('PDF SharePoint folder URL is not available. Please refresh and try again.')
       return
     }
-    window.open(pdfSharepointUrl, '_blank')
+    safeOpenUrl(pdfSharepointUrl)
   }
 
   async function handleCreateOrPromote(event: FormEvent): Promise<void> {

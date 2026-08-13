@@ -1,5 +1,7 @@
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
 import dotenv from 'dotenv';
 import cron from 'node-cron';
 import { projectsRouter } from './routes/projects';
@@ -72,8 +74,31 @@ async function initializeTemplateSystem(): Promise<void> {
 }
 
 // Middleware
-app.use(cors());
-app.use(express.json());
+app.use(helmet());                       // SAST-05: security headers (X-Frame-Options, CSP, HSTS, etc.)
+app.use(cors({
+  origin: process.env.APP_URL || 'http://localhost:3000',
+  credentials: true,
+}));                                        // SAST-03: restrict CORS to known origin
+app.use(express.json({ limit: '1mb' }));   // SAST-08: body size limit
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+
+// SAST-04: rate limiting
+const globalLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 200,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Please try again later.' },
+});
+const generateLimiter = rateLimit({
+  windowMs: 60 * 1000,      // 1 minute
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Document generation rate limit exceeded. Please wait before generating again.' },
+});
+app.use('/api/', globalLimiter);
+app.use('/api/signoff/generate', generateLimiter);
 
 app.use((req, res, next) => {
   const start = Date.now();
@@ -124,9 +149,11 @@ app.get('/health/template-status', async (_req, res) => {
       timestamp: new Date().toISOString(),
     });
   } catch (error) {
+    // SAST-09: never expose raw error details to clients
+    logger.error('[Template] Health check error', { message: (error as Error).message });
     return res.status(500).json({
       status: 'error',
-      message: (error as Error).message,
+      message: 'Unable to check template status',
       timestamp: new Date().toISOString(),
     });
   }
@@ -168,6 +195,12 @@ app.get('/api/users/me', async (req, res) => {
     });
     res.status(500).json({ error: 'Internal server error' });
   }
+});
+
+// SAST-09: global error handler — never leak internal error details to clients
+app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  logger.error('Unhandled route error', { message: err.message, stack: err.stack });
+  res.status(500).json({ error: 'Internal server error' });
 });
 
 // Routes

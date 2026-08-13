@@ -165,7 +165,8 @@ export default function UserProfile() {
             <h3 className="font-semibold text-blue-900 mb-2">Signature Preview</h3>
             <div
               className="bg-white border border-blue-200 rounded p-3 text-sm text-gray-700 whitespace-pre-wrap"
-              dangerouslySetInnerHTML={{ __html: signature || '(Your signature will appear here)' }}
+              // S5: sanitize user-supplied HTML to prevent stored XSS
+              dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(signature || '(Your signature will appear here)') }}
             />
           </div>
 

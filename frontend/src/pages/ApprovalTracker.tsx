@@ -112,13 +112,24 @@ export default function ApprovalTracker() {
     }
   }
 
-  async function handleViewSharePoint(doc: SignOffDoc) {
+// S6: only open URLs that are HTTPS SharePoint links
+function safeOpenUrl(url: string | undefined): void {
+  if (!url) return
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.sharepoint.com')) {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
+  } catch {
+    // invalid URL — do nothing
+  }
+}
     try {
       setSharepointUploadingId(doc.id)
 
       // First, try to get existing SharePoint URL
       if (doc.sharepoint_url) {
-        window.open(SHAREPOINT_FOLDER_URL, '_blank')
+        safeOpenUrl(SHAREPOINT_FOLDER_URL)
         return
       }
 
@@ -135,7 +146,7 @@ export default function ApprovalTracker() {
             : d
         ))
         // Open SharePoint folder (not the individual document URL)
-        window.open(SHAREPOINT_FOLDER_URL, '_blank')
+        safeOpenUrl(SHAREPOINT_FOLDER_URL)
       } else {
         alert(uploadResponse.data.error || 'Failed to upload to SharePoint')
       }

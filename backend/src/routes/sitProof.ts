@@ -2,6 +2,31 @@ import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import fs from 'fs';
 import path from 'path';
+
+// SAST-07: magic-byte MIME validation — verify actual file content, not just extension
+const MAGIC_BYTES: Record<string, Buffer[]> = {
+  '.docx':  [Buffer.from([0x50, 0x4B, 0x03, 0x04])],                  // ZIP/OOXML
+  '.xlsx':  [Buffer.from([0x50, 0x4B, 0x03, 0x04])],                  // ZIP/OOXML
+  '.txt':   [],                                                         // no magic (accept any)
+  '.png':   [Buffer.from([0x89, 0x50, 0x4E, 0x47])],
+  '.jpg':   [Buffer.from([0xFF, 0xD8, 0xFF])],
+  '.jpeg':  [Buffer.from([0xFF, 0xD8, 0xFF])],
+  '.webp':  [Buffer.from([0x52, 0x49, 0x46, 0x46])],                  // RIFF
+  '.bmp':   [Buffer.from([0x42, 0x4D])],
+  '.gif':   [Buffer.from([0x47, 0x49, 0x46, 0x38])],                  // GIF8
+  '.tiff':  [Buffer.from([0x49, 0x49, 0x2A, 0x00]),                   // LE
+             Buffer.from([0x4D, 0x4D, 0x00, 0x2A])],                  // BE
+};
+
+function validateMagicBytes(filePath: string, ext: string): boolean {
+  const sigs = MAGIC_BYTES[ext];
+  if (!sigs || sigs.length === 0) return true; // .txt — no check needed
+  const fd = fs.openSync(filePath, 'r');
+  const buf = Buffer.alloc(8);
+  fs.readSync(fd, buf, 0, 8, 0);
+  fs.closeSync(fd);
+  return sigs.some(sig => buf.slice(0, sig.length).equals(sig));
+}
 import { generateSitProofFromFiles, getSitProofReportDir, getSitProofUploadDir } from '../services/sitProofService';
 import { logger } from '../services/logger';
 
@@ -75,6 +100,17 @@ sitProofRouter.post(
       const requirementDocument = files.requirementDocument[0];
       const evidenceFiles = files.evidenceFiles;
 
+      // SAST-07: validate magic bytes of all uploaded files
+      const allFiles = [requirementDocument, ...evidenceFiles];
+      for (const f of allFiles) {
+        const ext = path.extname(f.originalname).toLowerCase();
+        if (!validateMagicBytes(f.path, ext)) {
+          // Clean up the rejected files
+          allFiles.forEach(uf => { try { fs.unlinkSync(uf.path); } catch {} });
+          return res.status(400).json({ success: false, error: `File "${f.originalname}" content does not match its extension.` });
+        }
+      }
+
       const result = await generateSitProofFromFiles(requirementDocument, evidenceFiles);
       const reportName = path.basename(result.reportPath);
 
@@ -96,9 +132,10 @@ sitProofRouter.post(
         route: '/api/sit-proof/upload',
         error,
       });
+      // SAST-09: log full error server-side; return generic message to client
       return res.status(500).json({
         success: false,
-        error: (error as Error).message || 'Failed to generate SIT proof report',
+        error: 'Failed to generate SIT proof report',
       });
     }
   }

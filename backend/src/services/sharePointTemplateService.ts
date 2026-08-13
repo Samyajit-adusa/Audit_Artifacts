@@ -182,6 +182,7 @@ function normalizeTemplatePath(value: string): string {
     .split('/')
     .map((segment) => segment.trim())
     .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
     .join('/');
 }
 

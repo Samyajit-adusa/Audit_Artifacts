@@ -247,9 +247,11 @@ signoffRouter.get('/jira-attachment/:attachmentId/:filename?', async (req: Reque
     const contentType = jiraResponse.headers.get('content-type') || 'application/octet-stream';
     const fileBuffer = Buffer.from(await jiraResponse.arrayBuffer());
     const decodedFilename = decodeURIComponent(requestedFilename.replace(/\+/g, '%20'));
-    const safeFilename = decodedFilename.replace(/[\r\n"]/g, '_');
+    // S8: strip CR/LF and quotes to prevent header injection
+    const safeFilename = decodedFilename.replace(/[\r\n"\x00-\x1f]/g, '_');
+    const safeContentType = (contentType).replace(/[\r\n\x00-\x1f]/g, '');
 
-    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Type', safeContentType);
     res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
     res.setHeader('Cache-Control', 'no-store');
     return res.send(fileBuffer);
@@ -1385,7 +1387,14 @@ signoffRouter.get('/document/:signoffId/download', async (req: Request, res: Res
     const doc = result.rows[0] as { document_path: string; project_title: string };
     const filePath = doc.document_path;
 
-    if (!fs.existsSync(filePath)) {
+    // SAST-06: path traversal guard — ensure file is inside the generated-signoffs directory
+    const SAFE_DIR = path.resolve(process.cwd(), '..', 'generated-signoffs');
+    const resolvedPath = path.resolve(filePath);
+    if (!resolvedPath.startsWith(SAFE_DIR + path.sep) && resolvedPath !== SAFE_DIR) {
+      return res.status(403).json({ error: 'Access denied' });
+    }
+
+    if (!fs.existsSync(resolvedPath)) {
       return res.status(404).json({ error: 'Document file not found on disk' });
     }
 
@@ -1399,7 +1408,7 @@ signoffRouter.get('/document/:signoffId/download', async (req: Request, res: Res
       },
     });
 
-    res.download(filePath, `SignOff_${doc.project_title}.docx`, (err) => {
+    res.download(resolvedPath, `SignOff_${doc.project_title}.docx`, (err) => {
       if (err) {
         console.error('Error downloading document:', err);
       }
@@ -1733,8 +1742,10 @@ signoffRouter.get('/document/:signoffId/evidence-bundle', async (req: Request, r
     );
 
     const bundleName = `EvidenceBundle_${String(signoff.project_title || 'signoff').replace(/[^a-zA-Z0-9_-]/g, '_')}_${signoffId}.zip`;
+    // S8: strip control chars from dynamic filename before setting header
+    const safeBundleName = bundleName.replace(/[\r\n"\x00-\x1f]/g, '_');
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="${bundleName}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeBundleName}"`);
 
     const archive = archiver('zip', { zlib: { level: 9 } });
     archive.on('error', (error: Error) => {
