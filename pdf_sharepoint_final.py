@@ -6,10 +6,6 @@ import os
 # CONFIGURATION
 # ==========================================================
 
-TENANT_ID = "a6b169f1-592b-4329-8f33-8db8903003c7"
-CLIENT_ID = "a001757b-4e1c-4e75-b79a-97b24892e49f"
-CLIENT_SECRET = "w~T8Q~jpEGsDptFazfG4kW.-T2H36zACJmXnyag."
-
 DOCX_FILE = r"C:\Users\KarthikayeeniArumuga\Downloads\docx_pdf\PRJ01483 Logile to Cloud WFM QA_Sign-Off.docx"
 
 SITE_NAME = "RBSQA"
