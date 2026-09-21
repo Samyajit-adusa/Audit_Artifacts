@@ -1,0 +1,25 @@
+title = "Repository gitleaks config"
+
+# Extend gitleaks' built-in default rule set (hundreds of provider-specific
+# token/secret patterns: AWS, GCP, Slack, Stripe, private keys, JWTs, etc.)
+[extend]
+useDefault = true
+
+# Add any custom rules specific to this project here, e.g.:
+# [[rules]]
+# id = "internal-api-key"
+# description = "Internal API key format"
+# regex = '''internal_[a-zA-Z0-9]{32}'''
+# tags = ["key", "internal"]
+
+[allowlist]
+description = "Global allowlist"
+paths = [
+  '''(.*?)(jpg|gif|doc|pdf|bin|svg|socket)$''',
+  '''\.gitleaks\.toml''',
+]
+
+# If you get a false positive, add a targeted allowlist entry (not a broad path
+# exclusion) so real secrets in the same file are still caught, e.g.:
+# [[rules.allowlist]]
+# regexes = ['''EXAMPLE_NOT_A_REAL_SECRET_[A-Z0-9]+''']
