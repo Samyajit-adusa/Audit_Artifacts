@@ -12,6 +12,7 @@ import { sitProofRouter } from './routes/sitProof';
 import { runReminderJob } from './jobs/reminderJob';
 import { initializeDatabase, db, query } from './db-mysql';
 import path from 'path';
+import fs from 'fs';
 import { logger } from './services/logger';
 import {
   loadTemplateFromSharePoint,
@@ -209,6 +210,21 @@ app.use('/api/signoff', signoffRouter);
 app.use('/api/approvals', approvalsRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/sit-proof', sitProofRouter);
+
+// Serve the built frontend (frontend/dist) so the whole app runs from one process
+const frontendDist = path.resolve(__dirname, '..', '..', 'frontend', 'dist');
+if (fs.existsSync(path.join(frontendDist, 'index.html'))) {
+  app.use(express.static(frontendDist));
+  // SPA fallback for client-side routes; API and health paths keep their own 404s
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/health')) {
+      return next();
+    }
+    res.sendFile(path.join(frontendDist, 'index.html'));
+  });
+} else {
+  logger.warn(`Frontend build not found at ${frontendDist}; serving API only`);
+}
 
 // Scheduled reminder job - runs every hour
 cron.schedule('0 * * * *', async () => {

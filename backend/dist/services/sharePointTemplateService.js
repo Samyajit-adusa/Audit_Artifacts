@@ -123,6 +123,7 @@ function normalizeTemplatePath(value) {
         .split('/')
         .map((segment) => segment.trim())
         .filter(Boolean)
+        .map((segment) => encodeURIComponent(segment))
         .join('/');
 }
 function stripKnownLibraryPrefix(pathValue) {

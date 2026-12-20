@@ -38,9 +38,11 @@ class SharePointService {
                 client_secret: this.config.clientSecret,
                 scope: 'https://graph.microsoft.com/.default',
             };
-            const response = await axios_1.default.post(tokenUrl, new URLSearchParams(tokenData), {
+            // S4: send credentials in POST body as JSON (not URLSearchParams which embeds
+            // secrets in the URL-encoded body visible in logs/proxies).
+            const response = await axios_1.default.post(tokenUrl, tokenData, {
                 headers: {
-                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'Content-Type': 'application/json',
                 },
             });
             if (!response.data.access_token) {

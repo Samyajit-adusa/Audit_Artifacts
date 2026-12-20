@@ -10,7 +10,7 @@ exports.generateFallbackQuestionsFromRoute = generateFallbackQuestionsFromRoute;
 exports.generateStructuredSignoffPayload = generateStructuredSignoffPayload;
 exports.validateSignoffPayload = validateSignoffPayload;
 exports.refineNarrativesForTemplate = refineNarrativesForTemplate;
-const openai_1 = __importDefault(require("openai"));
+const openai_1 = require("openai");
 const dotenv_1 = __importDefault(require("dotenv"));
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
@@ -19,8 +19,8 @@ const https_1 = __importDefault(require("https"));
 const dns_1 = __importDefault(require("dns"));
 const logger_1 = require("./logger");
 dotenv_1.default.config({ path: path_1.default.resolve(__dirname, '..', '..', '..', '.env') });
-// Uses GitHub Models API with a GitHub PAT token
-// Supports models: gpt-4o, gpt-4o-mini, etc.
+// Uses Azure OpenAI via APIM gateway
+// Deployment name configured via AZURE_DEPLOYMENT_NAME env var
 let _openai = null;
 function asBool(value, defaultValue) {
     if (value == null) {
@@ -53,7 +53,7 @@ function getAiHttpAgent() {
         try {
             // Loaded lazily so runtime works even when proxy agent package is not installed.
             const { HttpsProxyAgent } = require('https-proxy-agent');
-            logger_1.logger.info('[AI] Using HTTPS proxy for GitHub Models API', {
+            logger_1.logger.info('[AI] Using HTTPS proxy for Azure OpenAI API', {
                 proxyConfigured: true,
                 proxyUrl,
             });
@@ -81,23 +81,32 @@ function getAiHttpAgent() {
 }
 function getOpenAI() {
     if (!_openai) {
-        const apiKey = process.env.GITHUB_COPILOT_PAT;
+        const apiKey = process.env.AZURE_OPENAI_API_KEY;
         if (!apiKey) {
-            throw new Error('GITHUB_COPILOT_PAT environment variable is not set');
+            throw new Error('AZURE_OPENAI_API_KEY environment variable is not set');
         }
+        const endpoint = process.env.AZURE_OPENAI_ENDPOINT;
+        if (!endpoint) {
+            throw new Error('AZURE_OPENAI_ENDPOINT environment variable is not set');
+        }
+        const apiVersion = process.env.OPENAI_API_VERSION || '2024-06-01';
+        const deployment = process.env.AZURE_DEPLOYMENT_NAME || 'gpt-4o';
         const timeoutMs = Math.max(5000, Number(process.env.AI_HTTP_TIMEOUT_MS || 45000));
         const maxRetries = Math.max(0, Number(process.env.AI_HTTP_MAX_RETRIES || 5));
-        const baseURL = String(process.env.AI_BASE_URL || 'https://models.inference.ai.azure.com').trim();
-        logger_1.logger.info('[AI] Initializing GitHub Models client', {
-            baseURL,
+        logger_1.logger.info('[AI] Initializing Azure OpenAI client (APIM gateway)', {
+            endpoint,
+            deployment,
+            apiVersion,
             timeoutMs,
             maxRetries,
             forceIpv4: asBool(process.env.AI_FORCE_IPV4, true),
             keepAlive: asBool(process.env.AI_HTTP_KEEP_ALIVE, true),
         });
-        _openai = new openai_1.default({
+        _openai = new openai_1.AzureOpenAI({
             apiKey,
-            baseURL,
+            endpoint,
+            apiVersion,
+            deployment,
             timeout: timeoutMs,
             maxRetries,
             httpAgent: getAiHttpAgent(),
@@ -164,7 +173,7 @@ function normalizeSignoffResponse(value) {
 }
 const QUESTION_GENERATION_SYSTEM_PROMPT = 'You are a QA process assistant helping generate a sign-off document. Generate targeted questions to gather the required information. Be concise and professional. Return a JSON object with a "questions" array.';
 async function requestQuestionGenerationFromAi(modelName, prompt, systemPrompt = QUESTION_GENERATION_SYSTEM_PROMPT) {
-    const rawFallbackModels = String(process.env.AI_FALLBACK_MODELS || 'gpt-4o-mini')
+    const rawFallbackModels = String(process.env.AI_FALLBACK_MODELS || '')
         .split(',')
         .map((entry) => entry.trim())
         .filter(Boolean)
@@ -304,7 +313,7 @@ function buildFallbackResubmissionUpdates(input) {
     return Array.from(new Set(fallback)).slice(0, 8);
 }
 async function generateResubmissionUpdateChecklist(input) {
-    const modelName = process.env.COPILOT_MODEL || 'gpt-4o';
+    const modelName = process.env.AZURE_DEPLOYMENT_NAME || 'gpt-4o';
     const rejectionReason = String(input.rejectionReason || '').trim();
     const resubmissionNotes = String(input.resubmissionNotes || '').trim();
     if (!rejectionReason) {
@@ -437,7 +446,7 @@ function resolveActiveTemplateFields() {
 }
 async function generateQuestions(jiraData) {
     logger_1.logger.info('[AI] generateQuestions called', {
-        hasCopilotPat: !!process.env.GITHUB_COPILOT_PAT,
+        hasAzureOpenAIKey: !!process.env.AZURE_OPENAI_API_KEY,
         jiraSummaryPresent: !!jiraData.summary,
         sprintPresent: !!jiraData.sprintName,
     });
@@ -473,7 +482,7 @@ async function generateQuestions(jiraData) {
         fields: missingFields.map(f => f.name),
         mandatoryFieldsIncluded: missingFields.filter(f => MANDATORY_QUESTION_FIELDS.has(f.name)).map(f => f.name),
     });
-    const modelName = process.env.COPILOT_MODEL || 'gpt-4o';
+    const modelName = process.env.AZURE_DEPLOYMENT_NAME || 'gpt-4o';
     // Use AI to generate context-aware questions
     const prompt = buildQuestionPrompt(missingFields, jiraData);
     try {
@@ -1067,7 +1076,7 @@ async function generateStructuredSignoffPayload(jiraData, existingAnswers) {
     const mergedBase = mergeDraftWithExisting(base, existingAnswers || {});
     try {
         const response = await getOpenAI().chat.completions.create({
-            model: process.env.COPILOT_MODEL || 'gpt-4o',
+            model: process.env.AZURE_DEPLOYMENT_NAME || 'gpt-4o',
             messages: [
                 {
                     role: 'system',
@@ -1212,7 +1221,7 @@ ${JSON.stringify(input)}`;
 }
 async function refineNarrativesForTemplate(input, options = {}) {
     const constrainedInput = applyNarrativeConstraints(input, options);
-    const apiKeyConfigured = !!process.env.GITHUB_COPILOT_PAT;
+    const apiKeyConfigured = !!process.env.AZURE_OPENAI_API_KEY;
     if (!apiKeyConfigured) {
         return {
             ...constrainedInput,
@@ -1221,7 +1230,7 @@ async function refineNarrativesForTemplate(input, options = {}) {
     }
     try {
         const response = await getOpenAI().chat.completions.create({
-            model: process.env.COPILOT_MODEL || 'gpt-4o',
+            model: process.env.AZURE_DEPLOYMENT_NAME || 'gpt-4o',
             messages: [
                 {
                     role: 'system',

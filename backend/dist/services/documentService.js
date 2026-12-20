@@ -139,6 +139,192 @@ function removeEmptyListParagraphs(docZip) {
     docZip.file('word/document.xml', docXml);
     return removedParagraphs;
 }
+function removeGreenInstructionParagraphs(docZip) {
+    let docXml = docZip.file('word/document.xml')?.asText() || '';
+    let removedParagraphs = 0;
+    // Matches green AND blue/teal instruction text colors used in this template family.
+    const instructionColorPattern = /w:color w:val="(?:00B050|70AD47|A9D08E|92D050|548235|548DD4)"/i;
+    const stripColor = /<w:color w:val="(?:00B050|70AD47|A9D08E|92D050|548235|548DD4)"[^>]*\/>/gi;
+    // After rendering, strip instruction colors from all paragraphs.
+    // Paragraphs that become empty after stripping were pure instructions — remove them.
+    docXml = docXml.replace(/<w:p[ >][\s\S]*?<\/w:p>/g, (paragraphXml) => {
+        if (!instructionColorPattern.test(paragraphXml)) {
+            return paragraphXml;
+        }
+        const strippedXml = paragraphXml.replace(stripColor, '');
+        const textValues = Array.from(strippedXml.matchAll(/<w:t(?: [^>]*)?>([\s\S]*?)<\/w:t>/g)).map((m) => m[1] || '');
+        const paragraphText = textValues.join('').trim();
+        if (paragraphText.length === 0) {
+            removedParagraphs += 1;
+            return '';
+        }
+        return strippedXml;
+    });
+    docZip.file('word/document.xml', docXml);
+    return removedParagraphs;
+}
+// ─── Template Adaptation ────────────────────────────────────────────────────
+// The SharePoint master template uses <angle-bracket> instruction hints in green
+// and empty cells next to field labels instead of {docxtemplater} placeholders.
+// These helpers read the template's structure and inject {placeholder} tags so
+// docxtemplater can fill them with real data at render time.
+function getCellText(cellXml) {
+    return Array.from(cellXml.matchAll(/<w:t(?: [^>]*)?>([\s\S]*?)<\/w:t>/g))
+        .map((m) => m[1] || '')
+        .join('')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .trim();
+}
+function injectPlaceholderIntoCell(cellXml, placeholder) {
+    // Replace content of first <w:t> run in the cell with the placeholder.
+    let injected = false;
+    const result = cellXml.replace(/<w:t(?: [^>]*)?>([\s\S]*?)<\/w:t>/g, (match) => {
+        if (!injected) {
+            injected = true;
+            return `<w:t>${placeholder}</w:t>`;
+        }
+        return '<w:t></w:t>';
+    });
+    if (injected)
+        return result;
+    // Cell has no <w:t> at all — append a minimal paragraph.
+    return cellXml.replace(/<\/w:tc>$/, `<w:p><w:r><w:t>${placeholder}</w:t></w:r></w:p></w:tc>`);
+}
+function removePreRenderGreenInstructions(zip) {
+    let docXml = zip.file('word/document.xml')?.asText() || '';
+    let removedCount = 0;
+    // Matches explicit green AND blue/teal instruction colors used in this template family.
+    const GREEN_COLOR = /w:color w:val="(?:00B050|70AD47|A9D08E|92D050|548235|548DD4)"/i;
+    const STRIP_GREEN = /<w:color w:val="(?:00B050|70AD47|A9D08E|92D050|548235|548DD4)"[^>]*\/>/gi;
+    // ── Step 1: Convert green angle-bracket instruction paragraphs to {placeholders} ──
+    // Each entry maps a text pattern found in green paragraphs to the {field_name}
+    // that docxtemplater should fill. Empty placeholder → remove the paragraph.
+    const greenToPlaceholder = [
+        { match: /mention purpose of this document/i, placeholder: '{project_description}' },
+        { match: /List the deliverable completed/i, placeholder: '{deliverables}' },
+        { match: /List the items which were in scope/i, placeholder: '{in_scope}' },
+        { match: /List the items which were out of scope/i, placeholder: '{out_of_scope}' },
+        { match: /List out any outstanding issues/i, placeholder: '{outstanding_issues}' },
+        { match: /List comments associated to the project/i, placeholder: '{additional_comments}' },
+        { match: /list the exit criteria evaluation/i, placeholder: '{exit_criteria}' },
+        { match: /List the name.*who prepared this document/i, placeholder: '{prepared_by}' },
+        { match: /Attach the final execution report/i, placeholder: '{execution_report}' },
+        { match: /Attach the final defect summary/i, placeholder: '{defect_summary}' },
+        { match: /List the final defect status/i, placeholder: '' },
+        { match: /Project ID Project Name/i, placeholder: '{header_title}' },
+        { match: /Add link for reference documents/i, placeholder: '' },
+        { match: /List stakeholders required for approval/i, placeholder: '' },
+        { match: /List the name.*names.*who prepared/i, placeholder: '{prepared_by}' },
+    ];
+    docXml = docXml.replace(/<w:p[ >][\s\S]*?<\/w:p>/g, (para) => {
+        if (!GREEN_COLOR.test(para))
+            return para;
+        const text = getCellText(para); // decoded text
+        for (const entry of greenToPlaceholder) {
+            if (entry.match.test(text)) {
+                if (!entry.placeholder) {
+                    removedCount++;
+                    return '';
+                }
+                // Swap first <w:t> with placeholder, blank the rest, strip green color.
+                let first = true;
+                return para
+                    .replace(STRIP_GREEN, '')
+                    .replace(/<w:t(?: [^>]*)?>([\s\S]*?)<\/w:t>/g, () => {
+                    if (first) {
+                        first = false;
+                        return `<w:t>${entry.placeholder}</w:t>`;
+                    }
+                    return '<w:t></w:t>';
+                });
+            }
+        }
+        // Green paragraph with no known mapping → pure instruction, remove it.
+        removedCount++;
+        return '';
+    });
+    // ── Step 2: Inject {placeholders} into empty data cells using row-level scan ──
+    // Rows like ["Project Title:", "", "Project PRJ ID:", ""] have empty value cells.
+    // Walk every table row, find label cells, inject the right placeholder into the
+    // immediately adjacent empty cell.
+    const labelMap = {
+        'project title:': '{project_title}',
+        'project prj id:': '{project_prj_id}',
+        'project name/release name': '{release_name}',
+        'cycle/sprint name': '{sprint_name}',
+        'project description:': '{project_description}',
+        'applications/devicesunder test:': '{applications}',
+        'applications/devices under test:': '{applications}',
+        'applications/devices\nunder test:': '{applications}',
+    };
+    docXml = docXml.replace(/<w:tr[\s\S]*?<\/w:tr>/g, (rowXml) => {
+        // Extract individual <w:tc>…</w:tc> cells from this row.
+        const cellMatches = Array.from(rowXml.matchAll(/<w:tc>[\s\S]*?<\/w:tc>/g));
+        if (cellMatches.length < 2)
+            return rowXml;
+        let modifiedRow = rowXml;
+        for (let i = 0; i < cellMatches.length - 1; i++) {
+            const labelCellXml = cellMatches[i][0];
+            const labelText = getCellText(labelCellXml).toLowerCase().replace(/\s+/g, ' ');
+            const placeholder = labelMap[labelText];
+            if (!placeholder)
+                continue;
+            const valueCellXml = cellMatches[i + 1][0];
+            const valueText = getCellText(valueCellXml);
+            // Skip if value cell already has content (don't overwrite previously injected data).
+            if (valueText.length > 0)
+                continue;
+            const injectedCell = injectPlaceholderIntoCell(valueCellXml, placeholder);
+            // Replace only this exact cell occurrence (use index-based replacement to avoid
+            // accidental replacement of an identical cell later in the row).
+            const before = modifiedRow.indexOf(valueCellXml);
+            if (before !== -1) {
+                modifiedRow = modifiedRow.slice(0, before) + injectedCell + modifiedRow.slice(before + valueCellXml.length);
+            }
+        }
+        return modifiedRow;
+    });
+    // ── Step 3: Inject {placeholders} into Change Control data row ──
+    // The Change Control table header row has ["Version","Date","Author(s)","Contributor(s)","Change Description"]
+    // and the data row below it has ["1.0","","","",""].
+    // Detect the data row by the presence of "1.0" in the first cell directly after the header row.
+    let prevRowWasChangeHeader = false;
+    docXml = docXml.replace(/<w:tr[ >][\s\S]*?<\/w:tr>/g, (rowXml) => {
+        const cellTexts = Array.from(rowXml.matchAll(/<w:tc>[\s\S]*?<\/w:tc>/g)).map((c) => getCellText(c[0]).toLowerCase());
+        if (cellTexts[0] === 'version' && cellTexts[1] === 'date' && cellTexts[2]?.includes('author')) {
+            prevRowWasChangeHeader = true;
+            return rowXml;
+        }
+        if (prevRowWasChangeHeader) {
+            prevRowWasChangeHeader = false;
+            // Map cell index → placeholder to inject (only into empty cells).
+            const changeControlMap = [
+                { index: 0, placeholder: '{version}' },
+                { index: 1, placeholder: '{date}' },
+                { index: 2, placeholder: '{author}' },
+            ];
+            const cellMatches = Array.from(rowXml.matchAll(/<w:tc>[\s\S]*?<\/w:tc>/g));
+            let modifiedRow = rowXml;
+            for (const entry of changeControlMap) {
+                const cellXml = cellMatches[entry.index]?.[0];
+                if (!cellXml)
+                    continue;
+                const injectedCell = injectPlaceholderIntoCell(cellXml, entry.placeholder);
+                const pos = modifiedRow.indexOf(cellXml);
+                if (pos !== -1) {
+                    modifiedRow = modifiedRow.slice(0, pos) + injectedCell + modifiedRow.slice(pos + cellXml.length);
+                }
+            }
+            return modifiedRow;
+        }
+        prevRowWasChangeHeader = false;
+        return rowXml;
+    });
+    zip.file('word/document.xml', docXml);
+    return removedCount;
+}
 function collapseRepeatedBlankParagraphs(docZip) {
     let docXml = docZip.file('word/document.xml')?.asText() || '';
     const blankParagraphPattern = '<w:p><w:r><w:t xml:space="preserve"></w:t></w:r></w:p>';
@@ -286,23 +472,30 @@ function setLegacyCheckboxStates(docZip, data) {
         !!data.testingPhases?.uat,
         !!data.testingPhases?.performance,
         !!data.testingPhases?.production,
-        response.includes('signed off') && response.includes('accepted') && !response.includes('provisional'),
-        response.includes('not accepted'),
-        response.includes('provisional'),
+        // signoffResponse may arrive as the short key ('Accepted') OR the full label ('QA Signed off and Accepted')
+        response === 'accepted' || (response.includes('signed off') && response.includes('accepted') && !response.includes('provisional')),
+        response === 'not accepted' || (response.includes('not accepted')),
+        response === 'provisional' || (response.includes('provisional')),
     ];
     let blockIndex = 0;
     docXml = docXml.replace(/<w:ffData>[\s\S]*?<\/w:ffData>/g, (block) => {
         const checked = checkboxStates[blockIndex] ? '1' : '0';
         blockIndex += 1;
         let updatedBlock = block;
-        if (/<w:default w:val="\d"\/>/.test(updatedBlock)) {
-            updatedBlock = updatedBlock.replace(/<w:default w:val="\d"\/>/, `<w:default w:val="${checked}"/>`);
+        // Update or insert <w:default w:val="..." />
+        if (/<w:default w:val="\d" ?\/>/.test(updatedBlock)) {
+            updatedBlock = updatedBlock.replace(/<w:default w:val="\d" ?\/>/, `<w:default w:val="${checked}" />`);
         }
         else {
-            updatedBlock = updatedBlock.replace('<w:sizeAuto/>', `<w:sizeAuto/><w:default w:val="${checked}"/>`);
+            updatedBlock = updatedBlock.replace(/<w:sizeAuto ?\/>/, `<w:sizeAuto /><w:default w:val="${checked}" />`);
         }
-        if (/<w:checked w:val="\d"\/>/.test(updatedBlock)) {
-            updatedBlock = updatedBlock.replace(/<w:checked w:val="\d"\/>/, `<w:checked w:val="${checked}"/>`);
+        // Update or INSERT <w:checked w:val="..." /> — this is what Word uses to display the tick.
+        if (/<w:checked w:val="\d" ?\/>/.test(updatedBlock)) {
+            updatedBlock = updatedBlock.replace(/<w:checked w:val="\d" ?\/>/, `<w:checked w:val="${checked}" />`);
+        }
+        else {
+            // Inject before <w:sizeAuto/> so it appears first inside <w:checkBox>.
+            updatedBlock = updatedBlock.replace(/<w:sizeAuto ?\/>/, `<w:checked w:val="${checked}" /><w:sizeAuto />`);
         }
         return updatedBlock;
     });
@@ -407,6 +600,9 @@ async function generateSignOffDocument(data) {
     const templatePath = await getTemplatePath();
     const templateContent = fs_1.default.readFileSync(templatePath);
     const zip = new pizzip_1.default(templateContent);
+    // Remove green instruction-only paragraphs before rendering so docxtemplater
+    // never sees them. Paragraphs that contain {placeholders} are kept.
+    removePreRenderGreenInstructions(zip);
     const doc = new docxtemplater_1.default(zip, {
         paragraphLoop: true,
         linebreaks: true,
@@ -425,16 +621,16 @@ async function generateSignOffDocument(data) {
         sprint_name: data.sprintName || '',
         project_description: data.projectDescription || '',
         applications: formatApplications(data.applicationsUnderTest),
-        testing_phases_system: data.testingPhases?.system ? '☑' : '☐',
-        testing_phases_integration: data.testingPhases?.integration ? '☑' : '☐',
-        testing_phases_security: data.testingPhases?.security ? '☑' : '☐',
-        testing_phases_functionality: data.testingPhases?.functionality ? '☑' : '☐',
-        testing_phases_regression: data.testingPhases?.regression ? '☑' : '☐',
-        testing_phases_ada: data.testingPhases?.ada ? '☑' : '☐',
-        testing_phases_interface: data.testingPhases?.interface ? '☑' : '☐',
-        testing_phases_uat: data.testingPhases?.uat ? '☑' : '☐',
-        testing_phases_performance: data.testingPhases?.performance ? '☑' : '☐',
-        testing_phases_production: data.testingPhases?.production ? '☑' : '☐',
+        testing_phases_system: data.testingPhases?.system ? '[X]' : '[ ]',
+        testing_phases_integration: data.testingPhases?.integration ? '[X]' : '[ ]',
+        testing_phases_security: data.testingPhases?.security ? '[X]' : '[ ]',
+        testing_phases_functionality: data.testingPhases?.functionality ? '[X]' : '[ ]',
+        testing_phases_regression: data.testingPhases?.regression ? '[X]' : '[ ]',
+        testing_phases_ada: data.testingPhases?.ada ? '[X]' : '[ ]',
+        testing_phases_interface: data.testingPhases?.interface ? '[X]' : '[ ]',
+        testing_phases_uat: data.testingPhases?.uat ? '[X]' : '[ ]',
+        testing_phases_performance: data.testingPhases?.performance ? '[X]' : '[ ]',
+        testing_phases_production: data.testingPhases?.production ? '[X]' : '[ ]',
         deliverables: formatDeliverables(data.deliverablesCompleted || []),
         in_scope: data.inScopeItems || '',
         out_of_scope: data.outOfScopeItems || 'NA',
@@ -476,6 +672,9 @@ async function generateSignOffDocument(data) {
         version: data.version || '0.1',
         author: data.author || '',
         date: data.date || new Date().toLocaleDateString(),
+        checkbox_signoff_accepted: (() => { const r = (data.signoffResponse || '').toLowerCase(); return (r === 'accepted' || (r.includes('accepted') && !r.includes('not accepted') && !r.includes('provisional'))) ? '[X]' : '[ ]'; })(),
+        checkbox_signoff_not_accepted: (() => { const r = (data.signoffResponse || '').toLowerCase(); return (r === 'not accepted' || r.includes('not accepted')) ? '[X]' : '[ ]'; })(),
+        checkbox_signoff_provisional: (() => { const r = (data.signoffResponse || '').toLowerCase(); return (r === 'provisional' || r.includes('provisional')) ? '[X]' : '[ ]'; })(),
     };
     const templatePlaceholders = extractTemplatePlaceholders(zip);
     const dynamicTemplateData = buildDynamicRenderData(templatePlaceholders, templateData, data);
@@ -488,6 +687,7 @@ async function generateSignOffDocument(data) {
         normalizedApplicationsParagraphs: 0,
         fixedProjectHeaderRows: 0,
         removedEmptyListParagraphs: 0,
+        removedGreenInstructions: 0,
         compactedEmptyRows: 0,
         collapsedRepeatedBlankParagraphs: 0,
         appendedRiskSummary: false,
@@ -498,6 +698,8 @@ async function generateSignOffDocument(data) {
     layoutDiagnostics.fixedProjectHeaderRows = preventProjectHeaderRowSplit(docZip);
     // Clean up blank bullet placeholders left by the template.
     layoutDiagnostics.removedEmptyListParagraphs = removeEmptyListParagraphs(docZip);
+    // Remove green instruction/example text from template that should not appear in final document.
+    layoutDiagnostics.removedGreenInstructions = removeGreenInstructionParagraphs(docZip);
     // Compact unusually tall empty rows to avoid large blank blocks in rendered document sections.
     layoutDiagnostics.compactedEmptyRows = compactLargeEmptyRows(docZip);
     // Collapse repeated blank paragraphs introduced by template loops/placeholders.

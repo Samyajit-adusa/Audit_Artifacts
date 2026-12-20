@@ -126,7 +126,9 @@ function getTransporter() {
         greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
         socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
         tls: {
-            rejectUnauthorized: false,
+            // S9: honour SMTP_REJECT_UNAUTHORIZED env var; default true in prod.
+            // Set SMTP_REJECT_UNAUTHORIZED=false only for internal/dev SMTP relays.
+            rejectUnauthorized: process.env.SMTP_REJECT_UNAUTHORIZED !== 'false',
         },
         ...(useAuth && process.env.SMTP_USER ? {
             auth: {
@@ -146,7 +148,8 @@ function getTransporterForHost(host) {
         greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
         socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
         tls: {
-            rejectUnauthorized: false,
+            // S9: same setting for consistency
+            rejectUnauthorized: process.env.SMTP_REJECT_UNAUTHORIZED !== 'false',
         },
         ...(useAuth && process.env.SMTP_USER ? {
             auth: {

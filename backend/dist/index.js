@@ -38,6 +38,8 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = __importDefault(require("express"));
 const cors_1 = __importDefault(require("cors"));
+const helmet_1 = __importDefault(require("helmet"));
+const express_rate_limit_1 = __importDefault(require("express-rate-limit"));
 const dotenv_1 = __importDefault(require("dotenv"));
 const node_cron_1 = __importDefault(require("node-cron"));
 const projects_1 = require("./routes/projects");
@@ -48,6 +50,7 @@ const sitProof_1 = require("./routes/sitProof");
 const reminderJob_1 = require("./jobs/reminderJob");
 const db_mysql_1 = require("./db-mysql");
 const path_1 = __importDefault(require("path"));
+const fs_1 = __importDefault(require("fs"));
 const logger_1 = require("./services/logger");
 const sharePointTemplateService_1 = require("./services/sharePointTemplateService");
 dotenv_1.default.config({ path: path_1.default.resolve(__dirname, '..', '..', '.env') });
@@ -98,8 +101,30 @@ async function initializeTemplateSystem() {
     }
 }
 // Middleware
-app.use((0, cors_1.default)());
-app.use(express_1.default.json());
+app.use((0, helmet_1.default)()); // SAST-05: security headers (X-Frame-Options, CSP, HSTS, etc.)
+app.use((0, cors_1.default)({
+    origin: process.env.APP_URL || 'http://localhost:3000',
+    credentials: true,
+})); // SAST-03: restrict CORS to known origin
+app.use(express_1.default.json({ limit: '1mb' })); // SAST-08: body size limit
+app.use(express_1.default.urlencoded({ extended: true, limit: '1mb' }));
+// SAST-04: rate limiting
+const globalLimiter = (0, express_rate_limit_1.default)({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 200,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many requests. Please try again later.' },
+});
+const generateLimiter = (0, express_rate_limit_1.default)({
+    windowMs: 60 * 1000, // 1 minute
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Document generation rate limit exceeded. Please wait before generating again.' },
+});
+app.use('/api/', globalLimiter);
+app.use('/api/signoff/generate', generateLimiter);
 app.use((req, res, next) => {
     const start = Date.now();
     const requestId = String(req.headers['x-request-id'] || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
@@ -144,9 +169,11 @@ app.get('/health/template-status', async (_req, res) => {
         });
     }
     catch (error) {
+        // SAST-09: never expose raw error details to clients
+        logger_1.logger.error('[Template] Health check error', { message: error.message });
         return res.status(500).json({
             status: 'error',
-            message: error.message,
+            message: 'Unable to check template status',
             timestamp: new Date().toISOString(),
         });
     }
@@ -183,12 +210,32 @@ app.get('/api/users/me', async (req, res) => {
         res.status(500).json({ error: 'Internal server error' });
     }
 });
+// SAST-09: global error handler — never leak internal error details to clients
+app.use((err, _req, res, _next) => {
+    logger_1.logger.error('Unhandled route error', { message: err.message, stack: err.stack });
+    res.status(500).json({ error: 'Internal server error' });
+});
 // Routes
 app.use('/api/projects', projects_1.projectsRouter);
 app.use('/api/signoff', signoff_1.signoffRouter);
 app.use('/api/approvals', approvals_1.approvalsRouter);
 app.use('/api/users', users_1.usersRouter);
 app.use('/api/sit-proof', sitProof_1.sitProofRouter);
+// Serve the built frontend (frontend/dist) so the whole app runs from one process
+const frontendDist = path_1.default.resolve(__dirname, '..', '..', 'frontend', 'dist');
+if (fs_1.default.existsSync(path_1.default.join(frontendDist, 'index.html'))) {
+    app.use(express_1.default.static(frontendDist));
+    // SPA fallback for client-side routes; API and health paths keep their own 404s
+    app.use((req, res, next) => {
+        if (req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/health')) {
+            return next();
+        }
+        res.sendFile(path_1.default.join(frontendDist, 'index.html'));
+    });
+}
+else {
+    logger_1.logger.warn(`Frontend build not found at ${frontendDist}; serving API only`);
+}
 // Scheduled reminder job - runs every hour
 node_cron_1.default.schedule('0 * * * *', async () => {
     logger_1.logger.info('[Reminder Job] Running approval reminder check...');
