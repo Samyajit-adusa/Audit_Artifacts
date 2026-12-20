@@ -1,6 +1,7 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import axios from 'axios'
+import { AxiosHeaders } from 'axios'
 import App from './App'
 import './index.css'
 
@@ -8,8 +9,8 @@ import './index.css'
 axios.interceptors.request.use((config) => {
   const switchedUserId = window.localStorage.getItem('switchedUserId')
   if (switchedUserId) {
-    const headers = (config.headers || {}) as Record<string, string>
-    headers['x-user-id'] = switchedUserId
+    const headers = AxiosHeaders.from(config.headers || {})
+    headers.set('x-user-id', switchedUserId)
     config.headers = headers
   }
   return config

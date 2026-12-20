@@ -154,6 +154,8 @@ function safeOpenUrl(url: string | undefined): void {
     // invalid URL — do nothing
   }
 }
+
+  function openSharePointFolder(): void {
     const sharepointUrl = sharePointFolderUrls?.docxFolderUrl
     if (!sharepointUrl) {
       setError('SharePoint folder URL is not available. Please refresh and try again.')

@@ -124,6 +124,8 @@ function safeOpenUrl(url: string | undefined): void {
     // invalid URL — do nothing
   }
 }
+
+  async function handleViewSharePoint(doc: SignOffDoc) {
     try {
       setSharepointUploadingId(doc.id)
 

@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react'
 import axios from 'axios'
+import DOMPurify from 'dompurify'
 import { Save, User, Mail } from 'lucide-react'
 
 interface UserData {

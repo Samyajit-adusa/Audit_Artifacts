@@ -24,15 +24,17 @@ const {
 const root = path.resolve(__dirname, "..");
 const backendSummaryPath = path.join(root, "backend", "coverage", "coverage-summary.json");
 const frontendSummaryPath = path.join(root, "frontend", "coverage", "coverage-summary.json");
-const outputPath = path.join(root, "reports", "UNIT_TEST_COVERAGE_REPORT_2026-08-13.docx");
+const reportDir = path.join(root, "reports");
+const outputPath = path.join(reportDir, "UNIT_TEST_COVERAGE_REPORT_2026-08-13.docx");
 
 function writeDocxWithFallback(buffer) {
+  fs.mkdirSync(reportDir, { recursive: true });
   try {
     fs.writeFileSync(outputPath, buffer);
     return outputPath;
   } catch (error) {
     if (error && error.code === "EBUSY") {
-      const fallbackPath = path.join(root, "reports", "UNIT_TEST_COVERAGE_REPORT_2026-08-13_v2.docx");
+      const fallbackPath = path.join(reportDir, "UNIT_TEST_COVERAGE_REPORT_2026-08-13_v2.docx");
       fs.writeFileSync(fallbackPath, buffer);
       return fallbackPath;
     }

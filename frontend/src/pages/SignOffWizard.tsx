@@ -1028,27 +1028,27 @@ export default function SignOffWizard() {
                 <dl className="space-y-2 text-sm">
                   <div className="flex justify-between gap-3">
                     <dt className="text-slate-500">Project Title</dt>
-                    <dd className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData.projectTitle)}</dd>
+                    <dd className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData?.projectTitle)}</dd>
                   </div>
                   <div className="flex justify-between gap-3">
                     <dt className="text-slate-500">PRJ ID</dt>
-                    <dd className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData.projectPrjId)}</dd>
+                    <dd className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData?.projectPrjId)}</dd>
                   </div>
                   <div className="flex justify-between gap-3">
                     <dt className="text-slate-500">Applications</dt>
-                    <dd className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData.applicationsUnderTest)}</dd>
+                    <dd className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData?.applicationsUnderTest)}</dd>
                   </div>
                   <div className="flex justify-between gap-3">
                     <dt className="text-slate-500">Sign-Off Decision</dt>
-                    <dd className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData.signoffResponse)}</dd>
+                    <dd className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData?.signoffResponse)}</dd>
                   </div>
                   <div className="flex justify-between gap-3">
                     <dt className="text-slate-500">Outstanding Issues</dt>
-                    <dd className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData.outstandingIssues)}</dd>
+                    <dd className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData?.outstandingIssues)}</dd>
                   </div>
                   <div className="flex justify-between gap-3">
                     <dt className="text-slate-500">Prepared By</dt>
-                    <dd className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData.preparedBy)}</dd>
+                    <dd className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData?.preparedBy)}</dd>
                   </div>
                 </dl>
               </section>
@@ -1072,15 +1072,15 @@ export default function SignOffWizard() {
                 <div className="space-y-2">
                   <div className="flex justify-between gap-3">
                     <span className="text-slate-500">Defect Summary</span>
-                    <span className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData.defectSummary)}</span>
+                    <span className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData?.defectSummary)}</span>
                   </div>
                   <div className="flex justify-between gap-3">
                     <span className="text-slate-500">In Scope</span>
-                    <span className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData.inScopeItems)}</span>
+                    <span className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData?.inScopeItems)}</span>
                   </div>
                   <div className="flex justify-between gap-3">
                     <span className="text-slate-500">Out of Scope</span>
-                    <span className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData.outOfScopeItems)}</span>
+                    <span className="text-slate-800 font-medium text-right">{toDisplayValue(reviewFormData?.outOfScopeItems)}</span>
                   </div>
                 </div>
               </div>

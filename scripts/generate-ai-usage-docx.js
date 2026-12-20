@@ -1,5 +1,5 @@
 /**
- * Generates AI-USAGE.docx from the content of AI-USAGE.md
+ * Generates reports/AI-USAGE.docx from the content of AI-USAGE.md
  * Run from repo root:  node scripts/generate-ai-usage-docx.js
  */
 
@@ -614,7 +614,9 @@ async function main() {
   });
 
   const buffer = await Packer.toBuffer(doc);
-  const outPath = path.resolve(__dirname, '..', 'AI-USAGE.docx');
+  const reportDir = path.resolve(__dirname, '..', 'reports');
+  fs.mkdirSync(reportDir, { recursive: true });
+  const outPath = path.join(reportDir, 'AI-USAGE.docx');
   fs.writeFileSync(outPath, buffer);
   console.log(`✓  Written: ${outPath}`);
 }

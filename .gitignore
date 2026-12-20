@@ -9,3 +9,20 @@ _bmad*
 .agents
 .venv/
 *.md
+
+# Generated reports and coverage
+/reports/
+/backend/coverage/
+/frontend/coverage/
+/uploads/sit-proof/reports/
+
+# Legacy root-level reports and local secret-scan output
+/Report_SAST*.html
+/Report_SCA*.html
+/Unit_Testing_Report*.docx
+/AI-USAGE.docx
+/~$-USAGE.docx
+/gitleaks-report.json
+/trufflehog-report.json
+/secret-scan-report.html
+/secret-scan-report.pdf
