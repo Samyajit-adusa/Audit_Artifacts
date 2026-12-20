@@ -26,3 +26,5 @@ _bmad*
 /trufflehog-report.json
 /secret-scan-report.html
 /secret-scan-report.pdf
+# Office lock files
+~$*
