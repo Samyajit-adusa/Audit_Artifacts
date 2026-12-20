@@ -28,3 +28,5 @@ _bmad*
 /secret-scan-report.pdf
 # Office lock files
 ~$*
+# Azure App Service settings generated from .env (contains secrets)
+/appsettings.json
